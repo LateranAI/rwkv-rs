@@ -1,3 +1,5 @@
+//! Training file-system utilities for checkpoints and record discovery.
+
 use std::{
     fs::{create_dir_all, read_dir},
     path::{Path, PathBuf},
@@ -8,6 +10,11 @@ use burn_store::{BurnpackStore, ModuleSnapshot};
 use dialoguer::Confirm;
 use regex::Regex;
 
+/// Creates a directory when it does not exist and returns the same path.
+///
+/// # Panics
+///
+/// Panics if the directory cannot be created.
 pub fn auto_create_directory(path: PathBuf) -> PathBuf {
     if !path.exists() {
         create_dir_all(&path).unwrap();
@@ -16,6 +23,18 @@ pub fn auto_create_directory(path: PathBuf) -> PathBuf {
     path
 }
 
+/// Resolves the record file to load for an experiment.
+///
+/// When `record_path` is provided, this function canonicalizes it and asks for
+/// confirmation if a newer record exists in the experiment `records` directory.
+/// When `record_path` is `None`, it returns the newest `E{mini_epoch}S{step}.bpk`
+/// record in that directory.
+///
+/// # Panics
+///
+/// Panics if the records directory cannot be created or read, if the provided
+/// record path cannot be canonicalized, if user confirmation cannot be read, or
+/// if the user rejects loading the explicitly selected older record.
 pub fn read_record_file(
     record_path: Option<String>,
     full_experiment_log_path: &Path,
@@ -81,6 +100,14 @@ fn find_last_record_path(full_records_dir_path: &Path) -> Option<PathBuf> {
         })
 }
 
+/// Saves model weights into the experiment `records` directory.
+///
+/// The output file is named `E{mini_epoch}S{step}.bpk`.
+///
+/// # Panics
+///
+/// Panics if the records directory cannot be created or if the model snapshot
+/// cannot be written.
 pub fn save_model_weights<B: AutodiffBackend, M: ModuleSnapshot<B>>(
     model: &M,
     full_experiment_log_path: &Path,

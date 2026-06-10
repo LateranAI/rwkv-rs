@@ -1,3 +1,12 @@
+//! Modern mmap token-stream `.bin` files.
+//!
+//! A file starts with a 92-byte metadata header:
+//! bytes 0..8 are `RWKVBIN\0`, bytes 8..16 are the mmap version, bytes 16..24
+//! store the token count, bytes 24..32 store units per token, byte 32 stores the
+//! token dtype, bytes 33..89 store magic primes for supported context lengths,
+//! and bytes 89..92 are padding. Token units follow immediately after the
+//! header. Public offsets and lengths are expressed in logical tokens.
+
 use std::{
     borrow::Cow,
     fs::{File, OpenOptions},
@@ -16,15 +25,28 @@ use crate::mmap::{
     sample::calculate_magic_prime,
 };
 
+const BIN_DATA_OFFSET: usize = 92;
+
+/// Reader for modern RWKV mmap token-stream `.bin` files.
 pub struct BinReader<T: TokenUnit> {
+    /// Number of logical tokens recorded in the metadata header.
     pub num_tokens: u64,
+    /// Number of serialized units that make up one logical token.
     pub num_units_per_token: u64,
+    /// Token unit dtype recorded in the metadata header.
     pub dtype: TokenUnitDType,
     reader: Mmap,
     _phantom: PhantomData<T>,
 }
 
 impl<T: TokenUnit> BinReader<T> {
+    /// Opens and validates a mmap token-stream `.bin` file.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the file cannot be opened or memory-mapped, the header or
+    /// version is invalid, the dtype does not match `T`, metadata bytes cannot
+    /// be decoded, or the file size does not match the metadata layout.
     pub fn new<P: AsRef<Path>>(path: P) -> Self {
         let file = File::open(path).unwrap();
 
@@ -53,13 +75,22 @@ impl<T: TokenUnit> BinReader<T> {
         assert_eq!(self.dtype, TokenUnitDType::get_dtype(self.reader[32]));
         assert_eq!(
             self.num_tokens * self.num_units_per_token * self.dtype.get_token_unit_size() as u64
-                + 89u64,
+                + BIN_DATA_OFFSET as u64,
             self.reader.len() as u64,
             "The file size does not match the metadata. Please check the file integrity."
         );
         self
     }
 
+    /// Returns the precomputed magic prime for a supported context length.
+    ///
+    /// Supported context lengths are 128, 256, 512, 1024, 2048, 4096, and 8192.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `ctx_len` is unsupported, the stored value is not prime, the
+    /// dataset is too small for the requested context length, or the value is
+    /// outside the expected dataset-size range.
     pub fn get_magic_prime(&self, ctx_len: u64) -> u64 {
         let range = match ctx_len {
             128 => 33..41,
@@ -93,42 +124,61 @@ impl<T: TokenUnit> BinReader<T> {
         magic_prime
     }
 
+    /// Reads `length` logical tokens starting at `offset`.
+    ///
+    /// If the requested window reaches the end of the token stream, reading
+    /// wraps around to the first token and returns an owned buffer. Non-wrapped
+    /// reads borrow directly from the mmap.
+    ///
+    /// # Panics
+    ///
+    /// Panics if offset or length arithmetic overflows after conversion to
+    /// `usize`, if the unchecked mmap slice bounds are outside the file, or if
+    /// the selected bytes cannot be cast to `T` token units.
     pub fn get(&'_ self, offset: u64, length: u64) -> Cow<'_, [T]> {
         let unit_size = self.dtype.get_token_unit_size();
         let unit_offset = (offset * self.num_units_per_token) as usize;
         let unit_length = (length * self.num_units_per_token) as usize;
-        let byte_offset = 89 + unit_offset * unit_size;
+        let byte_offset = BIN_DATA_OFFSET + unit_offset * unit_size;
         let byte_length = unit_length * unit_size;
 
         if offset + length <= self.num_tokens {
             let byte_slice = &self.reader[byte_offset..byte_offset + byte_length];
-            Cow::from(try_cast_slice(byte_slice).expect("Failed to cast slice to TokenUnit array."))
+            tokens_from_bytes(byte_slice)
         } else {
             let mut result = Vec::with_capacity(unit_length);
             let first_part_len = self.reader.len() - byte_offset;
             let first_byte_slice = &self.reader[byte_offset..];
 
-            result.extend_from_slice(
-                try_cast_slice(first_byte_slice)
-                    .expect("Failed to cast first part of wrapped slice."),
-            );
+            let first_tokens = tokens_from_bytes(first_byte_slice);
+            result.extend_from_slice(first_tokens.as_ref());
 
             let second_part_len = byte_length - first_part_len;
-            let second_byte_slice = &self.reader[89..second_part_len];
+            let second_byte_slice =
+                &self.reader[BIN_DATA_OFFSET..BIN_DATA_OFFSET + second_part_len];
 
-            result.extend_from_slice(
-                try_cast_slice(second_byte_slice)
-                    .expect("Failed to cast second part of wrapped slice."),
-            );
+            let second_tokens = tokens_from_bytes(second_byte_slice);
+            result.extend_from_slice(second_tokens.as_ref());
 
             Cow::from(result)
         }
     }
 }
 
+fn tokens_from_bytes<T: TokenUnit>(byte_slice: &[u8]) -> Cow<'_, [T]> {
+    Cow::from(try_cast_slice(byte_slice).expect("Failed to cast slice to TokenUnit array."))
+}
+
+/// Writer for modern RWKV mmap token-stream `.bin` files.
+///
+/// Call [`BinWriter::update_metadata`] after the final write so readers can
+/// validate token counts and magic-prime metadata.
 pub struct BinWriter<T: TokenUnit> {
+    /// Number of logical tokens written so far.
     pub num_tokens: u64,
+    /// Number of serialized units that make up one logical token.
     pub num_units_per_token: u64,
+    /// Token unit dtype written to the metadata header.
     pub dtype: TokenUnitDType,
     buf_writer: BufWriter<File>,
     pos: u64,
@@ -137,6 +187,14 @@ pub struct BinWriter<T: TokenUnit> {
 }
 
 impl<T: TokenUnit> BinWriter<T> {
+    /// Creates a new mmap token-stream `.bin` file and writes an empty header.
+    ///
+    /// `capacity` is the internal buffered-writer capacity in bytes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `capacity` is zero, the file cannot be created or truncated,
+    /// the initial seek fails, or writing the header fails.
     pub fn new<P: AsRef<Path>>(path: P, num_units_per_token: u64, capacity: usize) -> Self {
         if capacity == 0 {
             panic!("Bin::new: capacity must be greater than zero");
@@ -173,10 +231,20 @@ impl<T: TokenUnit> BinWriter<T> {
         self.buf_write("num_units_per_token", &[0u8; 8], 24, 32);
         self.buf_write("dtype", &(T::DTYPE as u8).to_le_bytes(), 32, 33);
         self.buf_write("magic_primes", &[0u8; 56], 33, 89);
+        self.buf_write("padding", &[0u8; 3], 89, BIN_DATA_OFFSET as u64);
         self.is_metadata_updated = true;
         self
     }
 
+    /// Appends tokens and returns their `(offset, length)` in logical tokens.
+    ///
+    /// The returned range is intended for storage in the map or sample index.
+    /// [`BinWriter::update_metadata`] must be called after all pushes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `tokens` is empty, if write-position assertions fail, or if
+    /// writing token bytes fails.
     pub fn push(&mut self, tokens: &[T]) -> (u64, u64) {
         if tokens.is_empty() {
             panic!("Empty tokens is not supported.");
@@ -186,7 +254,8 @@ impl<T: TokenUnit> BinWriter<T> {
         let length = tokens.len() as u64;
 
         let byte_offset =
-            offset * self.num_units_per_token * self.dtype.get_token_unit_size() as u64 + 89;
+            offset * self.num_units_per_token * self.dtype.get_token_unit_size() as u64
+                + BIN_DATA_OFFSET as u64;
         let byte_length =
             length * self.num_units_per_token * self.dtype.get_token_unit_size() as u64;
         let buf = bytemuck::cast_slice(tokens);
@@ -199,6 +268,15 @@ impl<T: TokenUnit> BinWriter<T> {
         (offset, length)
     }
 
+    /// Rewrites header metadata after token writes are complete.
+    ///
+    /// This updates the token count, units-per-token value, and magic-prime
+    /// table, then seeks back to the end of the file.
+    ///
+    /// # Panics
+    ///
+    /// Panics if seeking fails, metadata write-position assertions fail, or any
+    /// metadata write fails.
     pub fn update_metadata(&mut self) {
         self.buf_seek(16);
         self.buf_write("num_tokens", &self.num_tokens.to_le_bytes(), 16, 24);

@@ -1,3 +1,9 @@
+//! Redb-backed line-reference map for mmap datasets.
+//!
+//! The map stores `xxh3_128` line-reference hashes in table `map`. Each value
+//! is a token `(offset, length)` pair that points into the token `.bin` file,
+//! with both values expressed in logical tokens.
+
 use std::path::Path;
 
 use redb::{Database, ReadableDatabase, TableDefinition};
@@ -5,11 +11,17 @@ use xxhash_rust::xxh3::xxh3_128;
 
 const MAP_TABLE: TableDefinition<u128, (u64, u64)> = TableDefinition::new("map");
 
+/// Persistent lookup from line-reference hashes to token ranges.
 pub struct Map {
     db: Database,
 }
 
 impl Map {
+    /// Creates a new map database at `path`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the database file cannot be created or initialized.
     pub fn new(path: &Path) -> Self {
         let db = Database::create(path).unwrap_or_else(|err| {
             panic!("Map::new: failed to create database at {:?}: {err}", path)
@@ -18,6 +30,12 @@ impl Map {
         Self { db }
     }
 
+    /// Opens an existing map database at `path`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `path` does not exist, is not a file, or the database cannot
+    /// be opened.
     pub fn read(path: &Path) -> Self {
         if !path.exists() {
             panic!("Map::read: database file not found at {:?}", path);
@@ -34,6 +52,14 @@ impl Map {
         Self { db }
     }
 
+    /// Looks up a prehashed line reference.
+    ///
+    /// Returns the token `(offset, length)` pair stored for `line_ref`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the read transaction or table open fails, if the entry is
+    /// missing, or if the database lookup fails.
     pub fn get_with_u128(&self, line_ref: u128) -> (u64, u64) {
         let read_transaction = self.db.begin_read().unwrap_or_else(|err| {
             panic!("Map::get_with_u128: failed to begin read transaction: {err}")
@@ -54,10 +80,22 @@ impl Map {
         }
     }
 
+    /// Hashes `line_ref` with `xxh3_128` and looks up its token range.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same conditions as [`Map::get_with_u128`].
     pub fn get_with_str(&self, line_ref: &str) -> (u64, u64) {
         self.get_with_u128(xxh3_128(line_ref.as_bytes()))
     }
 
+    /// Inserts or replaces a prehashed line-reference token range.
+    ///
+    /// `offset` and `length` are logical token units in the `.bin` file.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the write transaction, table open, insert, or commit fails.
     pub fn push_with_u128(&mut self, line_ref: u128, offset: u64, length: u64) {
         let write_transaction = self.db.begin_write().unwrap_or_else(|err| {
             panic!("Map::push_with_u128: failed to begin write transaction: {err}")
@@ -84,10 +122,24 @@ impl Map {
         });
     }
 
+    /// Hashes `line_ref` with `xxh3_128` and inserts or replaces its token range.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same conditions as [`Map::push_with_u128`].
     pub fn push_with_str(&mut self, line_ref: &str, offset: u64, length: u64) {
         self.push_with_u128(xxh3_128(line_ref.as_bytes()), offset, length);
     }
 
+    /// Hashes and inserts a batch of string line-reference token ranges.
+    ///
+    /// Empty batches are ignored. Non-empty batches are committed in one write
+    /// transaction, and later entries replace earlier entries with the same
+    /// hash.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the write transaction, table open, insert, or commit fails.
     pub fn push_batch_with_str<'a, I>(&self, entries: I)
     where
         I: IntoIterator<Item = (&'a str, u64, u64)>,

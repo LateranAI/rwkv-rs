@@ -6,11 +6,18 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::processor::{Step, StepOutcome, file::Writer};
 
+/// Filters suspicious low-frequency Unicode script mixing.
+///
+/// Text with no concrete script characters is excluded. Otherwise the step
+/// keeps text unless a script accounts for less than 1% of script characters,
+/// appears at least three times, and mostly appears as isolated one-character
+/// runs.
 pub struct LanguageCharScriptFilter {
     writer: Arc<dyn Writer + Send + Sync + 'static>,
 }
 
 impl LanguageCharScriptFilter {
+    /// Creates a Unicode script-mix filter.
     pub fn new(writer: Arc<dyn Writer + Send + Sync + 'static>) -> Self {
         Self { writer }
     }
@@ -106,6 +113,11 @@ impl Step for LanguageCharScriptFilter {
         Arc::clone(&self.writer)
     }
 
+    /// Keeps text whose script distribution is not suspicious.
+    ///
+    /// # Panics
+    ///
+    /// Panics if internal script-run bookkeeping is inconsistent.
     fn process_batch(&self, batch: Vec<Cow<'static, str>>) -> Vec<StepOutcome> {
         batch
             .into_par_iter()
@@ -117,5 +129,58 @@ impl Step for LanguageCharScriptFilter {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{future::Future, pin::Pin};
+
+    use tokio::sync::mpsc::Receiver;
+
+    use super::*;
+    use crate::processor::file::DataItem;
+
+    struct NoopWriter;
+
+    impl Writer for NoopWriter {
+        fn run(&self, _rx: Receiver<DataItem>) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(async {})
+        }
+    }
+
+    #[test]
+    fn process_batch() {
+        let filter = LanguageCharScriptFilter::new(Arc::new(NoopWriter));
+        let suspicious_mix = format!(
+            "{}Ж{}Ж{}Ж",
+            "a".repeat(240),
+            "b".repeat(240),
+            "c".repeat(240)
+        );
+        let outcomes = filter.process_batch(vec![
+            Cow::Borrowed("Plain English text with normal punctuation."),
+            Cow::Borrowed("12345 !!!"),
+            Cow::Owned(suspicious_mix.clone()),
+        ]);
+
+        assert_eq!(outcomes.len(), 3);
+
+        match &outcomes[0] {
+            StepOutcome::Keep(data) => {
+                assert_eq!(data.as_ref(), "Plain English text with normal punctuation.")
+            }
+            StepOutcome::Exclude(_) => panic!("expected Keep"),
+        }
+
+        match &outcomes[1] {
+            StepOutcome::Exclude(data) => assert_eq!(data.as_ref(), "12345 !!!"),
+            StepOutcome::Keep(_) => panic!("expected Exclude"),
+        }
+
+        match &outcomes[2] {
+            StepOutcome::Exclude(data) => assert_eq!(data.as_ref(), suspicious_mix),
+            StepOutcome::Keep(_) => panic!("expected Exclude"),
+        }
     }
 }

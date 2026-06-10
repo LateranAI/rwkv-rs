@@ -2,7 +2,8 @@
 resolver = "2"
 members = [
     "./crates/*",
-    "./examples/*"
+     "./examples/*",
+    "./xtask",
 ]
 
 [workspace.package]
@@ -13,102 +14,102 @@ version = "0.1.0"
 
 [workspace.lints.clippy]
 
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+invalid_html_tags = "deny"
+
 [workspace.dependencies]
-# === Core Infrastructure ===
-tokio = { version = "1.51.0", features = ["full"] }
-tokio-stream = { version = "0.1.18", features = ["sync"] }
-rayon = { version = "1.11.0" }
-futures = { version = "0.3.32" }
-async-trait = { version = "0.1.89" }
-axum = { version = "0.8.8", features = ["macros", "tokio"] }
-tower-http = { version = "0.6.8", features = ["cors"] }
-tower = { version = "0.5.3" }
-iceoryx2 = { version = "0.8.1", features = ["libc_platform"] }
-reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls", "query", "stream"] }
-async-openai = { version = "0.34.0", default-features = false, features = ["rustls", "completions", "chat-completion", "byot"] }
-uuid = { version = "1.23.0", features = ["v4", "serde"] }
-bytes = { version = "1.11.1" }
-linkme = { version = "0.3.35" }
+# === CLI & GUI ===
+clap = { version = "4.6.1", default-features = false }
+dialoguer = { version = "0.12.0", default-features = false }
+indicatif = { version = "0.18.4", default-features = false }
 
-# === Data Structures ===
-once_cell = { version = "1.21.4" }
-dashmap = { version = "7.0.0-rc2" }
-xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
+# === Unitest & Bench ===
+criterion = { version = "0.8.2", default-features = false }
+trybuild = { version = "1.0.116", default-features = false }
 
-# === File & Serialization ===
-bytemuck = { version = "1.25.0", features = ["derive", "extern_crate_alloc"] }
-bio = { version = "3.0.0" }
-csv = { version = "1.4.0" }
-memmap2 = "0.9.10"
-memfd = { version = "0.6.5" }
-glob = "0.3.3"
-serde = { version = "1.0.228", features = ["derive"] }
-sonic-rs = { version = "0.5.8" }
-hashbrown = { version = "0.16.1" }
-indexmap = { version = "2.13.1" }
-csv-async = { version = "1.3.1", features = ["tokio"] }
-parquet = { version = "58.1.0", features = ["async"] }
-toml = { version = "1.1.2" }
-tempfile = { version = "3.27.0" }
-criterion = { version = "0.8.2" }
+# === Log & Trace ===
+clia-tracing-config = { version = "0.2.7", default-features = false }
+log = { version = "0.4.29", default-features = false }
+tracing = { version = "0.1.44", default-features = false }
+tracing-subscriber = { version = "0.3.23", default-features = false }
 
-safetensors = { version = "0.7.0" }
-gguf-rs-lib = { version = "0.2.5" }
+# === Date & Time ===
+chrono = { version = "0.4.44", default-features = false }
 
-# === Database ===
-redis = { version = "1.2.0", features = ["default", "r2d2", "ahash", "tokio-comp"] }
-redb = { version = "4.0.0" }
-sqlx = { version = "0.9.0-alpha.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls"] }
+# === Exception Handling ===
+thiserror = { version = "2.0.18", default-features = false }
+anyhow = { version = "1.0.102", default-features = false }
 
-# === Utilities ===
-dialoguer = { version = "0.12.0" }
-primes = { version = "0.4.0" }
-regex = { version = "1.12.3" }
-langdetect-rs = "0.2.3"
-unescape = { version = "0.1.0" }
-zstd = { version = "0.13.3" }
-itertools = { version = "0.14.0" }
-walkdir = { version = "2.5.0" }
-derive-new = { version = "0.7.0" }
-flate2 = { version = "1.1.9" }
-microsandbox = { version = "0.3.12", features = ["prebuilt"] }
+# === Text Processing ===
+regex = { version = "1.12.3", default-features = false }
+unescape = { version = "0.1.0", default-features = false }
+unicode-segmentation = { version = "1.13.2", default-features = false }
+unicode-script = { version = "0.5.8", default-features = false }
+unicode-normalization = { version = "0.1.25", default-features = false }
 
-unicode-segmentation = "1.13.2"
-unicode-script = "0.5.8"
-unicode-normalization = "0.1.25"
+# === Compression ===
+zstd = { version = "0.13.3", default-features = false }
 
-proc-macro2 = "1.0.106"
-quote = "1.0.45"
-syn = { version = "2.0.117", features = ["full"] }
-
-# === CLI & Monitoring ===
-clap = { version = "4.6.0", features = ["derive"] }
-utoipa = { version = "5.4.0", features = ["axum_extras"] }
-log = "0.4.29"
-tracing = { version = "0.1.44" }
-tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
-tracing-tracy = { version = "0.11.4" }
-tracy-client = "0.18.4"
-chrono = { version = "0.4.44", features = ["clock"] }
-clia-tracing-config = "0.2.7"
-indicatif = { version = "0.18.4", features = ["tokio"] }
-thiserror = "2.0.18"
-wandb = { git = "https://github.com/rwkv-rs/wandb-rs", rev = "1633ca27afb4e09caca2e00d148ea239bc639a69" }
-all-smi = { version = "0.18.0" }
-kuva = { version = "0.1.6" }
+# === Math & Algorithms ===
+primes = { version = "0.4.0", default-features = false }
 
 # === Deep Learning Core ===
-burn = { version = "0.21.0-pre.2", default-features = false }
-burn-train = { version = "0.21.0-pre.2", default-features = false }
-burn-fusion = { version = "0.21.0-pre.2", default-features = false }
-burn-cubecl = { version = "0.21.0-pre.2", default-features = false }
-burn-ir = { version = "0.21.0-pre.2", default-features = false }
-burn-store = { version = "0.21.0-pre.2", default-features = false }
-burn-optim = { version = "0.21.0-pre.2", default-features = false }
-burn-ndarray = { version = "0.21.0-pre.2", default-features = false }
+burn = { version = "0.21.0", default-features = false }
+burn-train = { version = "0.21.0", default-features = false }
+burn-fusion = { version = "0.21.0", default-features = false }
+burn-cubecl = { version = "0.21.0", default-features = false }
+burn-ir = { version = "0.21.0", default-features = false }
+burn-store = { version = "0.21.0", default-features = false }
+burn-optim = { version = "0.21.0", default-features = false }
+burn-ndarray = { version = "0.21.0", default-features = false }
 
-ndarray = { version = "0.17.2" }
-ndarray-npy = { version = "0.10.0" }
+# === Performance ===
+tokio = { version = "1.52.1", default-features = false }
+rayon = { version = "1.12.0", default-features = false }
+futures = { version = "0.3.32", default-features = false }
+async-trait = { version = "0.1.89", default-features = false }
+
+# === Frame ===
+axum = { version = "0.8.9", default-features = false }
+reqwest = { version = "0.13.3", default-features = false }
+
+# === Data Structures ===
+once_cell = { version = "1.21.4", default-features = false }
+dashmap = { version = "7.0.0-rc2", default-features = false }
+hashbrown = { version = "0.17.0", default-features = false }
+xxhash-rust = { version = "0.8.15", default-features = false }
+safetensors = { version = "0.7.0", default-features = false }
+half = { version = "2.7.1", default-features = false }
+bytemuck = { version = "1.25.0", default-features = false }
+
+# === File ===
+tempfile = { version = "3.27.0", default-features = false }
+toml = { version = "1.1.2", default-features = false }
+memmap2 = { version = "0.9.10", default-features = false }
+
+# === Serialization ===
+serde = { version = "1.0.228", default-features = false }
+ciborium = { version = "0.2.2", default-features = false }
+sonic-rs = { version = "0.5.8", default-features = false } # instead of serde_json!!!
+csv-async = { version = "1.3.1", default-features = false }
+parquet = { version = "58.1.0", default-features = false }
+
+# === CI/CD ===
+xshell = { version = "0.3.0-pre.2", default-features = false }
+
+# === Database ===
+redb = { version = "4.1.0", default-features = false }
+redis = { version = "1.2.0", default-features = false }
+
+# === Monitoring ===
+wandb = { git = "https://github.com/rwkv-rs/wandb-rs", rev = "1633ca27afb4e09caca2e00d148ea239bc639a69", default-features = false }
+
+# === Macro ===
+derive-new = { version = "0.7.0", default-features = false }
+proc-macro2 = { version = "1.0.106", default-features = false }
+quote = { version = "1.0.45", default-features = false }
+syn = { version = "2.0.117", default-features = false }
 
 
 [profile.release]

@@ -18,12 +18,20 @@ use tokio::sync::{mpsc, mpsc::Receiver};
 
 use crate::processor::file::{DataItem, Writer};
 
+/// Converts a typed record into the string columns written by [`ParquetWriter`].
 pub trait ToParquetRow {
+    /// Returns the column values for one output row.
     fn to_row_data(&self) -> Vec<String>;
 
+    /// Returns the Parquet message schema used for output files.
     fn schema() -> &'static str;
 }
 
+/// Writes processor output as Parquet files.
+///
+/// A [`DataItem::FileStart`] closes the current writer task and opens
+/// `<relative_name>.parquet` under the output directory. File writing runs on a
+/// blocking task while the async side sends converted row data over a channel.
 pub struct ParquetWriter<T, F>
 where
     T: ToParquetRow + Send + 'static,
@@ -39,6 +47,7 @@ where
     T: ToParquetRow + Send + 'static,
     F: Fn(Cow<'static, str>) -> T + Send + Sync + 'static,
 {
+    /// Creates a Parquet writer rooted at `output_dir`.
     pub fn new(output_dir: &Path, converter: F) -> Self {
         Self {
             output_dir: output_dir.to_path_buf(),
@@ -53,6 +62,13 @@ where
     T: ToParquetRow + Send + 'static,
     F: Fn(Cow<'static, str>) -> T + Send + Sync + 'static,
 {
+    /// Consumes processor messages and rotates files on [`DataItem::FileStart`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if directory creation fails, the schema cannot be parsed, a file
+    /// cannot be created, or Parquet row group, column, batch, or close
+    /// operations fail.
     fn run(&self, mut rx: Receiver<DataItem>) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         let output_dir = self.output_dir.clone();
 

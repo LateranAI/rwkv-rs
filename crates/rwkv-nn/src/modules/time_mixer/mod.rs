@@ -7,11 +7,20 @@ use gated_readout::{GatedReadout, GatedReadoutConfig};
 use weight_prepare::{WeightPrepare, WeightPrepareConfig};
 
 use crate::{
-    functions::context_mask::apply_context_mask,
-    kernels::{
-        addcmul::AddcmulBackend,
-        token_shift_diff::TokenShiftDiffBackend,
-        wkv7_common::Wkv7Kernel,
+    kernels::train::time_mixer::{
+        gated_readout_combine::GatedReadoutCombineBackend,
+        key_prepare::KeyPrepareBackend,
+        learning_rate_gate::LearningRateGateBackend,
+        mix6::{Mix6Backend, mix6},
+        value_residual_gate::ValueResidualGateBackend,
+        weight_decay_transform::WeightDecayTransformBackend,
+        wkv7::{
+            Wkv7Backend,
+            io::{Wkv7StatepassForwardInputs, Wkv7StatetuneForwardInputs},
+            wkv7_pretrain,
+            wkv7_statepass,
+            wkv7_statetune,
+        },
     },
     layers::lora::LoRARanks,
     modules::time_mixer::gated_readout::GatedReadoutInput,
@@ -150,18 +159,20 @@ impl<B: Backend> TimeMixer<B> {
         feature = "trace",
         tracing::instrument(name = "rwkv.infer.model.time_mixer", skip_all)
     )]
-    pub fn forward<K: Wkv7Kernel<B>>(&self, time_mixer_input: TimeMixerIO<B>) -> TimeMixerIO<B>
+    pub fn forward(&self, time_mixer_input: TimeMixerIO<B>) -> TimeMixerIO<B>
     where
-        B: Backend + TokenShiftDiffBackend + AddcmulBackend,
+        B: Backend
+            + KeyPrepareBackend
+            + GatedReadoutCombineBackend
+            + LearningRateGateBackend
+            + Mix6Backend
+            + ValueResidualGateBackend
+            + WeightDecayTransformBackend
+            + Wkv7Backend,
     {
-        let should_return_token_shift = time_mixer_input.embedded_token_shift.is_some();
         let TimeMixerIO {
             embedded_context,
-            batch_ids,
-            elapsed_t,
-            context_mask,
             value_from_first_cell,
-            embedded_token_shift,
             state,
         } = time_mixer_input;
 
@@ -169,31 +180,37 @@ impl<B: Backend> TimeMixer<B> {
 
         let (num_heads, head_size) = (self.num_heads, self.head_size);
 
-        let embedded_context = apply_context_mask(embedded_context, context_mask.clone());
-        let value_from_first_cell = apply_context_mask(value_from_first_cell, context_mask.clone());
-
-        let weight_prepare_output = self.weight_prepare.forward(
-            embedded_context.clone(),
-            value_from_first_cell.clone(),
-            embedded_token_shift,
-            batch_ids.clone(),
-            context_mask.clone(),
+        let mix6_scales = self.weight_prepare.mix6_scales();
+        let mix6_output = mix6(
+            embedded_context,
+            mix6_scales.receptance_scale,
+            mix6_scales.weight_decay_scale,
+            mix6_scales.key_scale,
+            mix6_scales.value_scale,
+            mix6_scales.learning_rate_scale,
+            self.gated_readout.gate_scale(),
         );
+        let gate_input = mix6_output.gate_input.clone();
+
+        let weight_prepare_output = self
+            .weight_prepare
+            .forward(mix6_output, value_from_first_cell.clone());
 
         let shape = [batch_size_per_device, context_length, num_heads, head_size];
-        let wkv7_forward_input = weight_prepare_output.reshape_to_wkv7_input(shape);
-        let wkv7_forward_output = K::forward(
-            wkv7_forward_input.clone(),
-            state,
-            batch_ids.clone(),
-            elapsed_t.clone(),
-            16,
-            context_mask.clone(),
-        );
+        let wkv7_forward_input = weight_prepare_output.reshape_to_wkv7_input(shape, 16);
+        let (wkv7_forward_output, next_state) = match state {
+            Some(initial_state) => {
+                let output = wkv7_statepass(Wkv7StatepassForwardInputs {
+                    initial_state,
+                    sequence: wkv7_forward_input.clone(),
+                });
+                (output.output, Some(output.next_state))
+            }
+            None => (wkv7_pretrain(wkv7_forward_input.clone()), None),
+        };
         let gated_readout_input = GatedReadoutInput {
-            embedded_context,
-            token_shifted_diff: weight_prepare_output.token_shifted_diff,
-            wkv7_forward_output: wkv7_forward_output.output,
+            gate_input,
+            wkv7_forward_output,
             wkv7_forward_input_receptance: wkv7_forward_input.receptance,
             wkv7_forward_input_replacement_key: wkv7_forward_input.replacement_key,
             wkv7_forward_input_value: wkv7_forward_input.value,
@@ -202,27 +219,75 @@ impl<B: Backend> TimeMixer<B> {
         let output_embedded_context = self.gated_readout.forward(gated_readout_input);
 
         TimeMixerIO {
-            embedded_context: apply_context_mask(output_embedded_context, context_mask.clone()),
-            batch_ids,
-            elapsed_t,
-            context_mask: context_mask.clone(),
-            value_from_first_cell: apply_context_mask(
-                weight_prepare_output.value_from_first_cell,
-                context_mask,
-            ),
-            embedded_token_shift: should_return_token_shift
-                .then_some(weight_prepare_output.next_token_shift),
-            state: wkv7_forward_output.next_state,
+            embedded_context: output_embedded_context,
+            value_from_first_cell: weight_prepare_output.value_from_first_cell,
+            state: next_state,
+        }
+    }
+
+    #[cfg_attr(
+        feature = "trace",
+        tracing::instrument(name = "rwkv.infer.model.time_mixer_statetune", skip_all)
+    )]
+    pub fn forward_statetune(&self, time_mixer_input: TimeMixerIO<B>) -> TimeMixerIO<B>
+    where
+        B: Backend
+            + KeyPrepareBackend
+            + GatedReadoutCombineBackend
+            + LearningRateGateBackend
+            + Mix6Backend
+            + ValueResidualGateBackend
+            + WeightDecayTransformBackend
+            + Wkv7Backend,
+    {
+        let TimeMixerIO {
+            embedded_context,
+            value_from_first_cell,
+            state,
+        } = time_mixer_input;
+
+        let [batch_size_per_device, context_length, _embedded_dim] = embedded_context.dims();
+        let (num_heads, head_size) = (self.num_heads, self.head_size);
+        let mix6_scales = self.weight_prepare.mix6_scales();
+        let mix6_output = mix6(
+            embedded_context,
+            mix6_scales.receptance_scale,
+            mix6_scales.weight_decay_scale,
+            mix6_scales.key_scale,
+            mix6_scales.value_scale,
+            mix6_scales.learning_rate_scale,
+            self.gated_readout.gate_scale(),
+        );
+        let gate_input = mix6_output.gate_input.clone();
+        let weight_prepare_output = self
+            .weight_prepare
+            .forward(mix6_output, value_from_first_cell.clone());
+        let shape = [batch_size_per_device, context_length, num_heads, head_size];
+        let wkv7_forward_input = weight_prepare_output.reshape_to_wkv7_input(shape, 16);
+        let initial_state = state.expect("forward_statetune requires initial state");
+        let wkv7_forward_output = wkv7_statetune(Wkv7StatetuneForwardInputs {
+            initial_state,
+            sequence: wkv7_forward_input.clone(),
+        });
+        let gated_readout_input = GatedReadoutInput {
+            gate_input,
+            wkv7_forward_output,
+            wkv7_forward_input_receptance: wkv7_forward_input.receptance,
+            wkv7_forward_input_replacement_key: wkv7_forward_input.replacement_key,
+            wkv7_forward_input_value: wkv7_forward_input.value,
+        };
+
+        TimeMixerIO {
+            embedded_context: self.gated_readout.forward(gated_readout_input),
+            value_from_first_cell: weight_prepare_output.value_from_first_cell,
+            state: None,
         }
     }
 }
 
+#[derive(Clone)]
 pub struct TimeMixerIO<B: Backend> {
     pub embedded_context: Tensor<B, 3>,
-    pub batch_ids: Tensor<B, 1, Int>,
-    pub elapsed_t: Option<Tensor<B, 1, Int>>,
-    pub context_mask: Option<Tensor<B, 2>>,
     pub value_from_first_cell: Tensor<B, 3>,
-    pub embedded_token_shift: Option<Tensor<B, 2>>,
     pub state: Option<Tensor<B, 4>>,
 }

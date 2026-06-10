@@ -1,50 +1,86 @@
 [package]
 name = "rwkv-data"
-version = "0.1.0"
-edition = "2024"
+authors = ["caizus <18930215187@163.com>"]
+categories = ["science", "algorithms", "text-processing", "encoding"]
+keywords = ["rwkv", "llm", "dataset", "tokenizer", "mmap"]
 description = "Memory-mapped dataset readers, tokenizers, and samplers for RWKV training pipelines"
-license = "Apache-2.0"
+
+rust-version = "1.95"
+autobenches = false
+
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+version.workspace = true
+
+[lib]
+bench = false
+
+[[bench]]
+name = "tokenizer"
+harness = false
+
+[[bench]]
+name = "processor"
+harness = false
+
+[[bench]]
+name = "mmap"
+harness = false
 
 [dependencies]
-# === Async Runtime ===
-tokio = { workspace = true }
+# === CLI & GUI ===
+indicatif = { workspace = true }
+
+# === Log & Trace ===
+log = { workspace = true }
+
+# === Text Processing ===
+regex = { workspace = true }
+unescape = { workspace = true }
+unicode-segmentation = { workspace = true }
+unicode-script = { workspace = true }
+unicode-normalization = { workspace = true }
+
+# === Compression ===
+zstd = { workspace = true }
+
+# === Math & Algorithms ===
+primes = { workspace = true }
+
+# === Deep Learning Core ===
+burn = { workspace = true, default-features = false, features = ["std"] }
+
+# === Performance ===
+tokio = { workspace = true, features = ["fs", "io-util", "rt", "sync"] }
 rayon = { workspace = true }
 futures = { workspace = true }
 
 # === Data Structures ===
-once_cell = { workspace = true }
+once_cell = { workspace = true, features = ["std"] }
 dashmap = { workspace = true }
-xxhash-rust = { workspace = true }
+xxhash-rust = { workspace = true, features = ["xxh3"] }
+bytemuck = { workspace = true, features = ["derive"] }
 
-# === File Processing ===
-bytemuck = { workspace = true }
+# === File ===
 memmap2 = { workspace = true }
 
 # === Serialization ===
-serde = { workspace = true }
+serde = { workspace = true, features = ["derive", "std"] }
 sonic-rs = { workspace = true }
-csv-async = { workspace = true }
+csv-async = { workspace = true, features = ["tokio", "with_serde"] }
 parquet = { workspace = true }
 
 # === Database ===
 redb = { workspace = true }
 
-# === Utilities ===
-primes = { workspace = true }
-regex = { workspace = true }
-unescape = { workspace = true }
-indicatif = { workspace = true }
-unicode-segmentation = { workspace = true }
-unicode-script = { workspace = true }
-unicode-normalization = { workspace = true }
-zstd = { workspace = true }
-log = { workspace = true }
-
-burn = { workspace = true, default-features = false, features = ["std"] }
-
 # === Local Dependencies ===
 rwkv-derive = { path = "../rwkv-derive" }
-rwkv-config = { path = "../rwkv-config" }
+rwkv-config = { path = "../rwkv-config", default-features = false, features = ["train"] }
 
 [dev-dependencies]
+# === Unitest & Bench ===
+criterion = { workspace = true, features = ["cargo_bench_support"] }
+
+# === File ===
 tempfile = { workspace = true }

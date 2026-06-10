@@ -1,6 +1,14 @@
+//! Validated configuration structures consumed after raw input resolution.
+
+#[cfg(feature = "eval")]
+/// Validated evaluation configuration.
 pub mod eval;
-pub mod export;
+#[cfg(feature = "infer")]
+/// Validated inference configuration.
 pub mod infer;
+#[cfg(feature = "model")]
+/// Validated model configuration.
 pub mod model;
-pub mod trace;
+#[cfg(feature = "train")]
+/// Validated training configuration.
 pub mod train;

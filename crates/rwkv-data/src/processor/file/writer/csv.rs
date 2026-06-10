@@ -12,10 +12,16 @@ use tokio::{fs::File, sync::mpsc::Receiver};
 
 use crate::processor::file::{DataItem, Writer};
 
+/// Converts a typed record into CSV fields.
 pub trait ToCsvRecord {
+    /// Returns the field values for one output record.
     fn to_csv_fields(&self) -> Vec<String>;
 }
 
+/// Writes processor output as CSV or TSV files.
+///
+/// A [`DataItem::FileStart`] closes the current file and opens a file under the
+/// output directory. If the relative name has no extension, `.csv` is added.
 pub struct CsvWriter<T, F>
 where
     T: ToCsvRecord + Send + 'static,
@@ -31,6 +37,7 @@ where
     T: ToCsvRecord + Send + 'static,
     F: Fn(Cow<'static, str>) -> T + Send + Sync + 'static,
 {
+    /// Creates a CSV/TSV writer rooted at `output_dir`.
     pub fn new(output_dir: &Path, converter: F) -> Self {
         Self {
             output_dir: output_dir.to_path_buf(),
@@ -59,6 +66,11 @@ where
     T: ToCsvRecord + Send + 'static,
     F: Fn(Cow<'static, str>) -> T + Send + Sync + 'static,
 {
+    /// Consumes processor messages and rotates files on [`DataItem::FileStart`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if directory creation, file creation, or CSV record writing fails.
     fn run(&self, mut rx: Receiver<DataItem>) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         let output_dir = self.output_dir.clone();
 

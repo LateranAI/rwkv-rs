@@ -17,6 +17,11 @@ use tokio::{
 
 use crate::processor::file::{DataItem, Reader, find_common_prefix, generate_relative_name};
 
+/// Reads CSV or TSV files and converts each deserialized record into text.
+///
+/// The delimiter is inferred from the input extension: `.tsv` uses a tab and
+/// all other extensions use a comma. Each file emits one
+/// [`DataItem::FileStart`] followed by 4096-item batches.
 pub struct CsvReader<T, F>
 where
     T: for<'de> Deserialize<'de> + Send + 'static,
@@ -33,6 +38,7 @@ where
     T: for<'de> Deserialize<'de> + Send + 'static,
     F: Fn(T) -> Cow<'static, str> + Send + Sync + 'static,
 {
+    /// Creates a CSV/TSV reader over the given paths.
     pub fn new(paths: Vec<PathBuf>, converter: F) -> Self {
         let common_prefix = find_common_prefix(&paths);
 
@@ -57,6 +63,12 @@ where
     T: for<'de> Deserialize<'de> + Send + 'static,
     F: Fn(T) -> Cow<'static, str> + Send + Sync + 'static,
 {
+    /// Starts an async task that reads all configured CSV/TSV files.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a `FileStart` control message cannot be sent, a file cannot be
+    /// opened, a CSV record cannot be read, or a record fails to deserialize.
     fn run(&self) -> Pin<Box<dyn Future<Output = Receiver<DataItem>> + Send + '_>> {
         let paths = self.paths.clone();
 

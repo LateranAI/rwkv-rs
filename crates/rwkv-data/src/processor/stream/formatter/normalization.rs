@@ -229,7 +229,7 @@ impl TextNormalizer {
         }
 
         // Sort and merge overlapping spans
-        spans.sort_by(|a, b| a.0.cmp(&b.0));
+        spans.sort_by_key(|span| span.0);
 
         let mut merged: Vec<(usize, usize)> = Vec::new();
 
@@ -396,6 +396,13 @@ impl TextNormalizer {
     }
 }
 
+/// Normalizes text and excludes items that become too short.
+///
+/// The formatter applies Unicode NFKC normalization, normalizes line endings
+/// and Unicode spaces, removes zero-width characters, trims leading junk,
+/// collapses repeated whitespace and excessive newlines, preserves code/table
+/// regions, and in CJK mode adjusts spacing between CJK and Latin/digit text.
+/// Results shorter than 50 bytes are excluded.
 pub struct TextNormalizationFormatter {
     writer: Arc<dyn Writer + Send + Sync + 'static>,
     normalizer: TextNormalizer,
@@ -403,6 +410,12 @@ pub struct TextNormalizationFormatter {
 }
 
 impl TextNormalizationFormatter {
+    /// Creates a text normalizer with CJK spacing enabled.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any built-in normalization regular expression cannot be
+    /// compiled.
     pub fn new(writer: Arc<dyn Writer + Send + Sync + 'static>) -> Self {
         Self {
             writer,
@@ -425,6 +438,11 @@ impl Step for TextNormalizationFormatter {
         Arc::clone(&self.writer)
     }
 
+    /// Normalizes each item and keeps normalized output that meets the minimum length.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the protected code-block capture is unexpectedly missing.
     fn process_batch(&self, batch: Vec<Cow<'static, str>>) -> Vec<StepOutcome> {
         let normalizer = &self.normalizer;
 
@@ -442,5 +460,51 @@ impl Step for TextNormalizationFormatter {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{future::Future, pin::Pin};
+
+    use tokio::sync::mpsc::Receiver;
+
+    use super::*;
+    use crate::processor::file::DataItem;
+
+    struct NoopWriter;
+
+    impl Writer for NoopWriter {
+        fn run(&self, _rx: Receiver<DataItem>) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(async {})
+        }
+    }
+
+    #[test]
+    fn process_batch() {
+        let formatter = TextNormalizationFormatter::new(Arc::new(NoopWriter));
+        let outcomes = formatter.process_batch(vec![
+            Cow::Borrowed("short"),
+            Cow::Borrowed(
+                "### Hello\u{200B}   world\r\n\r\n\r\nThis line has enough content to stay after normalization. 中文  ABC",
+            ),
+        ]);
+
+        assert_eq!(outcomes.len(), 2);
+
+        match &outcomes[0] {
+            StepOutcome::Exclude(data) => assert_eq!(data.as_ref(), "short"),
+            StepOutcome::Keep(_) => panic!("expected Exclude"),
+        }
+
+        match &outcomes[1] {
+            StepOutcome::Keep(data) => {
+                assert_eq!(
+                    data.as_ref(),
+                    "Hello world\n\nThis line has enough content to stay after normalization. 中文 ABC"
+                );
+            }
+            StepOutcome::Exclude(_) => panic!("expected Keep"),
+        }
     }
 }

@@ -5,8 +5,10 @@ use burn_train::{
     metric::{Adaptor, LossInput},
 };
 
+/// Lazy metric output for next-token prediction training.
 #[derive(new)]
 pub struct NextTokenPredictionOutput<B: Backend> {
+    /// Scalar loss tensor reported to Burn's loss metric.
     pub loss: Tensor<B, 1>,
 }
 

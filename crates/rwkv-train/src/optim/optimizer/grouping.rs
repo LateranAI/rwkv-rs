@@ -1,3 +1,5 @@
+//! Parameter grouping rules used by the grouped optimizer.
+
 use burn::{
     module::{AutodiffModule, ModuleVisitor, Param, ParamId},
     tensor::{
@@ -6,22 +8,27 @@ use burn::{
     },
 };
 
+/// Controls which trainable parameters are selected for optimizer grouping.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum ParamGroupingMode {
+    /// Groups all trainable parameters by their path and tensor rank.
     Default,
+    /// Selects only trainable state parameters with the `state.state` path suffix.
     StateTune,
 }
 
-/// A simple struct to hold the categorized parameter IDs.
+/// Categorized parameter IDs used by the grouped optimizer.
 #[derive(Debug, Clone, Default)]
 pub struct ParamGroups {
+    /// Parameters trained with the no-decay optimizer and a scaled learning rate.
     pub high_lr: Vec<ParamId>,
+    /// Matrix-like weight parameters trained with weight decay.
     pub with_wd: Vec<ParamId>,
+    /// Biases and other parameters trained without weight decay.
     pub no_wd: Vec<ParamId>,
 }
 
-/// A visitor that traverses a model and categorizes its parameter IDs based on
-/// predefined rules.
+/// Model visitor that categorizes parameter IDs by path and tensor rank.
 pub struct ParamGrouperVisitor<'a> {
     groups: &'a mut ParamGroups,
     grouping_mode: ParamGroupingMode,
@@ -30,8 +37,13 @@ pub struct ParamGrouperVisitor<'a> {
 }
 
 impl ParamGrouperVisitor<'_> {
-    /// Creates a new `ParamGroups` container by visiting the given model.
-    /// This is the main entry point for the grouping logic.
+    /// Visits the model and returns grouped parameter IDs.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `grouping_mode` is [`ParamGroupingMode::StateTune`] and the
+    /// model has no trainable parameter with the expected `state.state` path
+    /// suffix.
     pub fn group_params<B, M>(model: &M, grouping_mode: ParamGroupingMode) -> ParamGroups
     where
         B: AutodiffBackend,

@@ -18,12 +18,16 @@ use rwkv_config::validated::train::TRAIN_CFG;
 use tokio::{runtime::Runtime, sync::Mutex};
 use wandb::{BackendOptions, LogData, Run, RunInfo, WandB};
 
-/// Configuration for initializing a WandB logger.
+/// Configuration for creating a Weights & Biases run-backed logger.
 #[derive(Debug, Clone)]
 pub struct WandbLoggerConfig {
+    /// API key used to authenticate with Weights & Biases.
     pub api_key: String,
+    /// Optional Weights & Biases entity or team that owns the run.
     pub entity: Option<String>,
+    /// Weights & Biases project name used for the run.
     pub project: String,
+    /// Optional display name for the created run.
     pub run_name: Option<String>,
 }
 
@@ -34,6 +38,7 @@ fn wandb_runtime() -> &'static Runtime {
 }
 
 impl WandbLoggerConfig {
+    /// Creates a logger configuration with the required API key and project.
     pub fn new<S1, S2>(api_key: S1, project: S2) -> Self
     where
         S1: Into<String>,
@@ -47,12 +52,14 @@ impl WandbLoggerConfig {
         }
     }
 
+    /// Sets the Weights & Biases entity or team for the run.
     pub fn entity(mut self, entity: impl Into<String>) -> Self {
         self.entity = Some(entity.into());
 
         self
     }
 
+    /// Sets the Weights & Biases run display name.
     pub fn run_name(mut self, run_name: impl Into<String>) -> Self {
         self.run_name = Some(run_name.into());
 
@@ -60,8 +67,7 @@ impl WandbLoggerConfig {
     }
 }
 
-/// Initialize a WandB logger following Burn's async logger pattern.
-pub async fn init_logger(config: WandbLoggerConfig) -> AsyncLogger<LogData> {
+async fn create_run(config: WandbLoggerConfig) -> Run {
     let wandb = WandB::new(BackendOptions::new(config.api_key));
 
     let mut run_info = RunInfo::new(config.project);
@@ -74,45 +80,35 @@ pub async fn init_logger(config: WandbLoggerConfig) -> AsyncLogger<LogData> {
         run_info = run_info.name(run_name);
     }
 
-    let run = wandb
+    wandb
         .new_run(run_info.build().expect("wandb run info should be valid"))
         .await
-        .expect("wandb run creation should succeed");
+        .expect("wandb run creation should succeed")
+}
 
+/// Initialize a WandB logger following Burn's async logger pattern.
+///
+/// # Panics
+///
+/// Panics if the Tokio runtime cannot be created, if the run metadata cannot be
+/// built, or if Weights & Biases run creation fails.
+pub fn init_logger(config: WandbLoggerConfig) -> AsyncLogger<LogData> {
+    let run = wandb_runtime().block_on(create_run(config));
     AsyncLogger::new(WandbLogger::new(run))
 }
 
-pub fn init_logger_blocking(config: WandbLoggerConfig) -> AsyncLogger<LogData> {
-    // Keep the runtime alive for the entire process so wandb-rs background tasks don't get dropped.
-    wandb_runtime().block_on(init_logger(config))
-}
-
-pub async fn init_metric_logger(config: WandbLoggerConfig) -> WandbLogger {
-    let wandb = WandB::new(BackendOptions::new(config.api_key));
-
-    let mut run_info = RunInfo::new(config.project);
-
-    if let Some(entity) = config.entity {
-        run_info = run_info.entity(entity);
-    }
-
-    if let Some(run_name) = config.run_name {
-        run_info = run_info.name(run_name);
-    }
-
-    let run = wandb
-        .new_run(run_info.build().expect("wandb run info should be valid"))
-        .await
-        .expect("wandb run creation should succeed");
-
+/// Initializes a metric logger that writes Burn metrics directly to Weights & Biases.
+///
+/// # Panics
+///
+/// Panics if the Tokio runtime cannot be created, if the run metadata cannot be
+/// built, or if Weights & Biases run creation fails.
+pub fn init_metric_logger(config: WandbLoggerConfig) -> WandbLogger {
+    let run = wandb_runtime().block_on(create_run(config));
     WandbLogger::new(run)
 }
 
-pub fn init_metric_logger_blocking(config: WandbLoggerConfig) -> WandbLogger {
-    // Keep the runtime alive for the entire process so wandb-rs background tasks don't get dropped.
-    wandb_runtime().block_on(init_metric_logger(config))
-}
-
+/// Burn logger implementation that forwards metrics to a Weights & Biases run.
 pub struct WandbLogger {
     run: Arc<Mutex<Option<Run>>>,
     runtime: Runtime,
@@ -136,11 +132,7 @@ fn parse_cuda_metrics(formatted: &str) -> Vec<CudaMetricEntry> {
     let memory_marker = " - Memory ";
     let usage_marker = " Gb - Usage ";
 
-    loop {
-        let pos = match rest.find("GPU #") {
-            Some(pos) => pos,
-            None => break,
-        };
+    while let Some(pos) = rest.find("GPU #") {
         rest = &rest[pos + 5..];
 
         let memory_pos = match rest.find(memory_marker) {
@@ -223,10 +215,10 @@ impl Drop for WandbLogger {
         let _ = std::thread::spawn(move || {
             handle.block_on(async move {
                 let mut guard = run.lock().await;
-                if let Some(run) = guard.take() {
-                    if let Err(err) = run.finish().await {
-                        warn!("Failed to finish wandb run: {err}");
-                    }
+                if let Some(run) = guard.take()
+                    && let Err(err) = run.finish().await
+                {
+                    warn!("Failed to finish wandb run: {err}");
                 }
             });
         })

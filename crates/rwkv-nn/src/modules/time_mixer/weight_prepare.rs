@@ -3,24 +3,22 @@ use burn::{
     module::{Module, Param},
     nn::{Linear, LinearConfig},
     prelude::*,
-    tensor::activation::{sigmoid, softplus},
 };
 
 use crate::{
-    functions::{
-        init_weights::{
-            calculate_token_shift_with_offset,
-            constant_init,
-            get_token_shift_diff_scale,
-            uniform_init,
-        },
-        lerp::lerp,
-        normalize::normalize,
+    functions::init_weights::{
+        calculate_token_shift_with_offset,
+        constant_init,
+        get_token_shift_diff_scale,
+        uniform_init,
     },
-    kernels::{
-        addcmul::{Addcmul5Output, AddcmulBackend, addcmul5},
-        token_shift_diff::{TokenShiftDiffBackend, TokenShiftDiffOutput, token_shift_diff},
-        wkv7_common::Wkv7ForwardInput,
+    kernels::train::time_mixer::{
+        key_prepare::{KeyPrepareBackend, key_prepare},
+        learning_rate_gate::{LearningRateGateBackend, learning_rate_gate},
+        mix6::io::Mix6ForwardOutput,
+        value_residual_gate::{ValueResidualGateBackend, value_residual_gate},
+        weight_decay_transform::{WeightDecayTransformBackend, weight_decay_transform},
+        wkv7::io::Wkv7PretrainForwardInputs,
     },
     layers::lora::{ActivationFn, LoRA, LoRAConfig, LoRAType},
 };
@@ -209,32 +207,16 @@ impl<B: Backend> WeightPrepare<B> {
     )]
     pub fn forward(
         &self,
-        embedded_context: Tensor<B, 3>,
+        mix6_output: Mix6ForwardOutput<B>,
         value_from_first_cell: Tensor<B, 3>,
-        embedded_token_shift: Option<Tensor<B, 2>>,
-        batch_ids: Tensor<B, 1, Int>,
-        context_mask: Option<Tensor<B, 2>>,
     ) -> WeightPrepareOutput<B>
     where
-        B: Backend + TokenShiftDiffBackend + AddcmulBackend,
+        B: crate::kernels::train::time_mixer::mix6::Mix6Backend
+            + KeyPrepareBackend
+            + LearningRateGateBackend
+            + ValueResidualGateBackend
+            + WeightDecayTransformBackend,
     {
-        let TokenShiftDiffOutput {
-            token_shifted_diff,
-            next_token_shift,
-        } = token_shift_diff(
-            embedded_context.clone(),
-            embedded_token_shift,
-            batch_ids,
-            context_mask,
-        );
-
-        // self.forward_with_token_shifted_diff(
-        //     embedded_context,
-        //     token_shift_diff_output.next_token_shift,
-        //     value_from_first_cell,
-        //     token_shift_diff_output.token_shifted_diff,
-        // )
-
         // Paper equations implemented:
         // 355: x^{square}_t = lerp(x_t, x_{t-1}, mu_{square})  -- Time shifting
         // 356: a_t = sigmoid(loramlp_a(Identity, x^a_t, bias=True))  -- In-context
@@ -247,25 +229,16 @@ impl<B: Backend> WeightPrepare<B> {
         // 368: w_t = exp(-e^{-0.5} sigmoid(d_t))  -- Decay
         // 369: r_t = x^r_t W_r  -- Receptance
         // 370: g_t = loramlp_g(sigmoid, x^g_t, bias=False)  -- RWKV gate
-        let [batch_size, context_length, embedded_dim] = embedded_context.dims();
-
-        let (num_heads, head_size) = (self.num_heads, self.head_size);
-
-        let Addcmul5Output {
+        let Mix6ForwardOutput {
             receptance_input,
             weight_decay_input,
             key_input,
             value_input,
             learning_rate_input,
-        } = addcmul5(
-            embedded_context,
-            token_shifted_diff.clone(),
-            self.param_receptance.val(),
-            self.param_weight_decay.val(),
-            self.param_key.val(),
-            self.param_value.val(),
-            self.param_learning_rate.val(),
-        );
+            gate_input: _,
+        } = mix6_output;
+        let [_batch_size, _context_length, embedded_dim] = receptance_input.dims();
+        let head_size = self.head_size;
 
         let receptance = self.projection_receptance.forward(receptance_input);
 
@@ -279,61 +252,87 @@ impl<B: Backend> WeightPrepare<B> {
             value_from_first_cell
         };
 
-        let learning_rate = sigmoid(self.param_learning_rate_lora.forward(learning_rate_input));
-
-        let alpha_modulated =
-            self.param_key_replacement.val() * (learning_rate.clone() - 1.0) + 1.0;
-
-        let replacement_key = key_precursor.clone() * alpha_modulated;
+        let learning_rate_input = self
+            .param_learning_rate_lora
+            .forward_without_bias(learning_rate_input);
+        let learning_rate_base = self
+            .param_learning_rate_lora
+            .bias_1d()
+            .expect("learning-rate LoRA must have a bias");
+        let learning_rate = learning_rate_gate(learning_rate_base, learning_rate_input);
 
         let value = if self.cell_id != 0 {
-            let nu_t = sigmoid(
-                self.param_value_residual_lora
-                    .as_ref()
-                    .unwrap()
-                    .forward(value_input),
-            );
+            let value_residual_lora = self
+                .param_value_residual_lora
+                .as_ref()
+                .expect("nonzero cells must have value-residual LoRA");
+            let gate_input = value_residual_lora.forward_without_bias(value_input);
+            let gate_base = value_residual_lora
+                .bias_1d()
+                .expect("value-residual LoRA must have a bias");
 
-            lerp(value_precursor, value_from_first_cell.clone(), nu_t)
+            value_residual_gate(
+                value_precursor,
+                value_from_first_cell.clone(),
+                gate_base,
+                gate_input,
+            )
         } else {
             value_precursor
         };
 
-        let weight_decay_lora_result = self.param_weight_decay_lora.forward(weight_decay_input);
+        let weight_decay_input = self
+            .param_weight_decay_lora
+            .forward_without_bias(weight_decay_input);
+        let weight_decay_base = self
+            .param_weight_decay_lora
+            .bias_1d()
+            .expect("weight-decay LoRA must have a bias");
+        let weight_decay = weight_decay_transform(weight_decay_base, weight_decay_input);
 
-        let weight_decay = -softplus(-weight_decay_lora_result, 1.0) - 0.5;
-
-        let removal_key = key_precursor * self.param_key_removal.val();
-
-        let removal_key_reshaped =
-            removal_key.reshape([batch_size, context_length, num_heads, head_size]);
-
-        let removal_key_normalized = -normalize(removal_key_reshaped, 2.0, -1, 1e-12).reshape([
-            batch_size,
-            context_length,
-            embedded_dim,
-        ]);
-
-        let replacement = -removal_key_normalized.clone() * learning_rate;
+        let key_prepare_output = key_prepare(
+            key_precursor,
+            self.param_key_removal.val().reshape([embedded_dim]),
+            learning_rate,
+            self.param_key_replacement.val().reshape([embedded_dim]),
+            head_size,
+        );
 
         WeightPrepareOutput {
-            token_shifted_diff,
-            next_token_shift,
             value_from_first_cell,
             receptance,
             weight_decay,
-            replacement_key,
+            replacement_key: key_prepare_output.replacement_key,
             value,
-            removal_key_normalized,
-            replacement,
+            removal_key_normalized: key_prepare_output.removal_key_normalized,
+            replacement: key_prepare_output.replacement,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct WeightPrepareMix6Scales<B: Backend> {
+    pub receptance_scale: Tensor<B, 3>,
+    pub weight_decay_scale: Tensor<B, 3>,
+    pub key_scale: Tensor<B, 3>,
+    pub value_scale: Tensor<B, 3>,
+    pub learning_rate_scale: Tensor<B, 3>,
+}
+
+impl<B: Backend + crate::kernels::train::time_mixer::mix6::Mix6Backend> WeightPrepare<B> {
+    pub(super) fn mix6_scales(&self) -> WeightPrepareMix6Scales<B> {
+        WeightPrepareMix6Scales {
+            receptance_scale: self.param_receptance.val(),
+            weight_decay_scale: self.param_weight_decay.val(),
+            key_scale: self.param_key.val(),
+            value_scale: self.param_value.val(),
+            learning_rate_scale: self.param_learning_rate.val(),
         }
     }
 }
 
 #[derive(Debug)]
 pub struct WeightPrepareOutput<B: Backend> {
-    pub token_shifted_diff: Tensor<B, 3>,
-    pub next_token_shift: Tensor<B, 2>,
     pub value_from_first_cell: Tensor<B, 3>,
     pub receptance: Tensor<B, 3>,
     pub weight_decay: Tensor<B, 3>,
@@ -344,14 +343,22 @@ pub struct WeightPrepareOutput<B: Backend> {
 }
 
 impl<B: Backend> WeightPrepareOutput<B> {
-    pub fn reshape_to_wkv7_input(&self, shape: [usize; 4]) -> Wkv7ForwardInput<B> {
-        Wkv7ForwardInput {
+    pub fn reshape_to_wkv7_input(
+        &self,
+        shape: [usize; 4],
+        chunk_len: usize,
+    ) -> Wkv7PretrainForwardInputs<B>
+    where
+        B: crate::kernels::train::time_mixer::wkv7::Wkv7Backend,
+    {
+        Wkv7PretrainForwardInputs {
             receptance: self.receptance.clone().reshape(shape),
             weight_decay: self.weight_decay.clone().reshape(shape),
             replacement_key: self.replacement_key.clone().reshape(shape),
             value: self.value.clone().reshape(shape),
             removal_key_normalized: self.removal_key_normalized.clone().reshape(shape),
             replacement: self.replacement.clone().reshape(shape),
+            chunk_len,
         }
     }
 }

@@ -84,7 +84,7 @@ fn compute_sentence_chunks(text: &str) -> Vec<SentenceChunk> {
         }
     }
 
-    protected_spans.sort_by(|a, b| a.0.cmp(&b.0));
+    protected_spans.sort_by_key(|span| span.0);
 
     let mut merged: Vec<(usize, usize)> = Vec::new();
 
@@ -179,12 +179,17 @@ fn split_into_chunks(text: &str, chunks: &mut Vec<SentenceChunk>) {
     }
 }
 
+/// Excludes sentence chunks whose exact hash was already seen.
+///
+/// The step splits text into sentence-like chunks, protects code/table regions,
+/// keeps unseen chunks, and excludes the whole sample when no chunk remains.
 pub struct ExactHashSentenceDedup {
     writer: Arc<dyn Writer + Send + Sync + 'static>,
     seen_hashes: DashSet<u128>,
 }
 
 impl ExactHashSentenceDedup {
+    /// Creates a sentence-level deduplicator with an empty seen-hash set.
     pub fn new(writer: Arc<dyn Writer + Send + Sync + 'static>) -> Self {
         Self {
             writer,
@@ -206,6 +211,12 @@ impl Step for ExactHashSentenceDedup {
         Arc::clone(&self.writer)
     }
 
+    /// Rebuilds each sample from unseen sentence chunks.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the built-in protected-span regular expressions cannot be
+    /// compiled.
     fn process_batch(&self, batch: Vec<Cow<'static, str>>) -> Vec<StepOutcome> {
         batch
             .into_par_iter()
@@ -230,5 +241,72 @@ impl Step for ExactHashSentenceDedup {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{future::Future, pin::Pin};
+
+    use tokio::sync::mpsc::Receiver;
+
+    use super::*;
+    use crate::processor::file::DataItem;
+
+    struct NoopWriter;
+
+    impl Writer for NoopWriter {
+        fn run(&self, _rx: Receiver<DataItem>) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(async {})
+        }
+    }
+
+    #[test]
+    fn compute_sentence_chunks() {
+        let chunks =
+            super::compute_sentence_chunks("Alpha. Beta.\n\n```rust\nfn main() {}\n```\n| A | B |");
+        let texts = chunks
+            .iter()
+            .map(|chunk| chunk.text.as_str())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            texts,
+            [
+                "Alpha.",
+                "Beta.",
+                "```rust",
+                "fn main() {}",
+                "```",
+                "| A | B |"
+            ]
+        );
+    }
+
+    #[test]
+    fn process_batch() {
+        let dedup = ExactHashSentenceDedup::new(Arc::new(NoopWriter));
+        let outcomes = dedup.process_batch(vec![Cow::Borrowed("Alpha. Beta. Gamma.")]);
+
+        assert_eq!(outcomes.len(), 1);
+
+        match &outcomes[0] {
+            StepOutcome::Keep(data) => assert_eq!(data.as_ref(), "Alpha.\nBeta.\nGamma."),
+            StepOutcome::Exclude(_) => panic!("expected Keep"),
+        }
+
+        let outcomes = dedup.process_batch(vec![Cow::Borrowed("Beta. Delta.")]);
+
+        match &outcomes[0] {
+            StepOutcome::Keep(data) => assert_eq!(data.as_ref(), "Delta."),
+            StepOutcome::Exclude(_) => panic!("expected Keep"),
+        }
+
+        let outcomes = dedup.process_batch(vec![Cow::Borrowed("Alpha. Gamma.")]);
+
+        match &outcomes[0] {
+            StepOutcome::Exclude(data) => assert_eq!(data.as_ref(), "Alpha. Gamma."),
+            StepOutcome::Keep(_) => panic!("expected Exclude"),
+        }
     }
 }

@@ -16,6 +16,11 @@ use tokio::{
 
 use crate::processor::file::{DataItem, Writer};
 
+/// Writes processor output as JSON Lines files.
+///
+/// A [`DataItem::FileStart`] closes the current file and opens
+/// `<relative_name>.jsonl` under the output directory. Data items whose
+/// converter returns `None` are skipped.
 pub struct JsonWriter<T, F>
 where
     T: Serialize + Send + 'static,
@@ -31,6 +36,7 @@ where
     T: Serialize + Send + 'static,
     F: Fn(Cow<'static, str>) -> Option<T> + Send + Sync + 'static,
 {
+    /// Creates a JSON Lines writer rooted at `output_dir`.
     pub fn new(output_dir: &Path, converter: F) -> Self {
         Self {
             output_dir: output_dir.to_path_buf(),
@@ -45,6 +51,12 @@ where
     T: Serialize + Send + 'static,
     F: Fn(Cow<'static, str>) -> Option<T> + Send + Sync + 'static,
 {
+    /// Consumes processor messages and rotates files on [`DataItem::FileStart`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if directory creation, file creation, JSON serialization, writing,
+    /// or flushing fails.
     fn run(&self, mut rx: Receiver<DataItem>) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         let output_dir = self.output_dir.clone();
 
@@ -92,5 +104,71 @@ where
                 writer.flush().await.unwrap();
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::{Deserialize, Serialize};
+    use tempfile::tempdir;
+    use tokio::{runtime::Builder, sync::mpsc};
+
+    use super::*;
+
+    #[derive(Debug, Deserialize, PartialEq, Serialize)]
+    struct Row {
+        text: String,
+    }
+
+    #[test]
+    fn run() {
+        let dir = tempdir().unwrap();
+        let writer = JsonWriter::new(dir.path(), |data| {
+            if data == "skip" {
+                None
+            } else {
+                Some(Row {
+                    text: data.into_owned(),
+                })
+            }
+        });
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+
+        runtime.block_on(async {
+            let (tx, rx) = mpsc::channel(8);
+
+            tx.send(DataItem::FileStart("nested_sample".to_string()))
+                .await
+                .unwrap();
+            tx.send(DataItem::DataBatch(vec![
+                Cow::Borrowed("alpha"),
+                Cow::Borrowed("skip"),
+                Cow::Borrowed("beta"),
+            ]))
+            .await
+            .unwrap();
+
+            drop(tx);
+
+            writer.run(rx).await;
+        });
+
+        let output = std::fs::read_to_string(dir.path().join("nested_sample.jsonl")).unwrap();
+        let rows = output
+            .lines()
+            .map(|line| sonic_rs::from_str::<Row>(line).unwrap())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            rows,
+            vec![
+                Row {
+                    text: "alpha".to_string()
+                },
+                Row {
+                    text: "beta".to_string()
+                }
+            ]
+        );
     }
 }

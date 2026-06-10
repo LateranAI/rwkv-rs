@@ -1,3 +1,11 @@
+//! Sample index `.idx` files for mmap datasets.
+//!
+//! An index file starts with a 40-byte metadata header: bytes 0..8 are
+//! `RWKVIDX\0`, bytes 8..16 are the mmap version, bytes 16..24 store the sample
+//! count, bytes 24..32 store the serialized sample size, and bytes 32..40 store
+//! a magic prime. Fixed-size serialized samples follow immediately after the
+//! header.
+
 use std::{
     fs::{File, OpenOptions},
     io::{BufWriter, Seek, SeekFrom, Write},
@@ -11,22 +19,39 @@ use memmap2::{Mmap, MmapOptions};
 
 use crate::mmap::{MMAP_VERSION, bin::BinReader, map::Map, sample::calculate_magic_prime};
 
+/// Sample type that can be stored in a fixed-size mmap `.idx` record.
 pub trait LineRefSample {
+    /// Plain-old-data record written to and read from the `.idx` file.
     type Serialized: Pod + Zeroable;
 
+    /// Converts a sample into its fixed-size record.
+    ///
+    /// Implementations typically resolve variable-length text through `map`
+    /// and store token `(offset, length)` pairs in the record.
     fn to_serialized(&self, map: &Map) -> Self::Serialized;
 
+    /// Reconstructs a sample from a fixed-size record and token `.bin` reader.
     fn from_serialized(data: &Self::Serialized, bin: &BinReader<u8>) -> Self;
 }
 
+/// Reader for fixed-size sample index `.idx` files.
 pub struct IdxReader<T: LineRefSample> {
+    /// Number of samples recorded in the metadata header.
     pub num_samples: u64,
+    /// Size in bytes of each serialized sample record.
     pub sample_size: u64,
     reader: Mmap,
     _phantom: PhantomData<T>,
 }
 
 impl<T: LineRefSample> IdxReader<T> {
+    /// Opens and validates a sample index `.idx` file.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the file cannot be opened or memory-mapped, the header or
+    /// version is invalid, metadata bytes cannot be decoded, `sample_size` does
+    /// not match `T::Serialized`, or the file size does not match the metadata.
     pub fn new<P: AsRef<Path>>(path: P) -> Self {
         let file = File::open(&path).unwrap();
 
@@ -68,6 +93,11 @@ impl<T: LineRefSample> IdxReader<T> {
         self
     }
 
+    /// Returns the magic prime stored in the index header.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the magic-prime bytes cannot be read from the mmap header.
     pub fn get_magic_prime(&self) -> u64 {
         u64::from_le_bytes(
             self.reader[32..40]
@@ -76,6 +106,13 @@ impl<T: LineRefSample> IdxReader<T> {
         )
     }
 
+    /// Reads and reconstructs the sample at `index`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the computed record bounds are outside the mmap, if the record
+    /// bytes cannot be interpreted as `T::Serialized`, or if
+    /// [`LineRefSample::from_serialized`] panics while reading token ranges.
     pub fn get(&self, index: u64, bin: &BinReader<u8>) -> T {
         let byte_offset = (index * self.sample_size + 40) as usize;
         let byte_length = self.sample_size as usize;
@@ -87,8 +124,14 @@ impl<T: LineRefSample> IdxReader<T> {
     }
 }
 
+/// Writer for fixed-size sample index `.idx` files.
+///
+/// Call [`IdxWriter::update_metadata`] after the final write so readers can
+/// validate sample counts and magic-prime metadata.
 pub struct IdxWriter<T: LineRefSample> {
+    /// Number of samples written so far.
     pub num_samples: u64,
+    /// Size in bytes of each serialized sample record.
     pub sample_size: u64,
     buf_writer: BufWriter<File>,
     pos: u64,
@@ -97,6 +140,14 @@ pub struct IdxWriter<T: LineRefSample> {
 }
 
 impl<T: LineRefSample> IdxWriter<T> {
+    /// Creates a new sample index `.idx` file and writes an empty header.
+    ///
+    /// `capacity` is the internal buffered-writer capacity in bytes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `capacity` is zero, the file cannot be created or truncated,
+    /// the initial seek fails, or writing the header fails.
     pub fn new<P: AsRef<Path>>(path: P, capacity: usize) -> Self {
         if capacity == 0 {
             panic!("IdxWriter::new: capacity must be greater than zero");
@@ -136,6 +187,16 @@ impl<T: LineRefSample> IdxWriter<T> {
         self
     }
 
+    /// Appends one sample record and returns its sample index.
+    ///
+    /// The sample is serialized through [`LineRefSample::to_serialized`], which
+    /// may use `map` to store token `(offset, length)` references. Call
+    /// [`IdxWriter::update_metadata`] after all pushes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if sample serialization panics, write-position assertions fail,
+    /// or writing the sample bytes fails.
     pub fn push(&mut self, sample: &T, map: &Map) -> u64 {
         let offset = self.num_samples;
 
@@ -152,6 +213,15 @@ impl<T: LineRefSample> IdxWriter<T> {
         offset
     }
 
+    /// Rewrites header metadata after sample writes are complete.
+    ///
+    /// This updates the sample count, serialized sample size, and magic prime,
+    /// then seeks back to the end of the file.
+    ///
+    /// # Panics
+    ///
+    /// Panics if seeking fails, metadata write-position assertions fail, or any
+    /// metadata write fails.
     pub fn update_metadata(&mut self) {
         self.buf_seek(16);
         self.buf_write("num_samples", &self.num_samples.to_le_bytes(), 16, 24);

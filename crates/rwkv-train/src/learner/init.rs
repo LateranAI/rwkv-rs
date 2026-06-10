@@ -1,9 +1,12 @@
-#[cfg(feature = "wgpu")]
-use std::any::TypeId;
+//! Learner initialization helpers for configuration, devices, logging, and
+//! metric rendering.
+
 use std::{
     any::Any,
     path::{Path, PathBuf},
 };
+#[cfg(feature = "wgpu")]
+use std::any::TypeId;
 
 use burn::{
     backend::{Autodiff, autodiff::checkpoint::strategy::CheckpointStrategy},
@@ -11,14 +14,15 @@ use burn::{
 };
 #[cfg(feature = "wgpu")]
 use burn::backend::wgpu::WgpuDevice;
-#[cfg(feature = "cubecl")]
-use burn_cubecl::cubecl::device::{Device as CubeDevice, DeviceId};
-#[cfg(feature = "cubecl")]
-use burn_cubecl::{CubeBackend, CubeRuntime};
+use burn_cubecl::{
+    CubeBackend,
+    CubeRuntime,
+    cubecl::device::{Device as CubeDevice, DeviceId},
+};
 #[cfg(feature = "fusion")]
 use burn_fusion::{Fusion, FusionBackend};
 #[cfg(feature = "tui")]
-use burn_train::renderer::tui::TuiMetricsRenderer;
+use burn::train::renderer::tui::TuiMetricsRendererWrapper;
 use burn_train::{
     Interrupter,
     logger::{AsyncLogger, FileLogger, Logger},
@@ -37,19 +41,10 @@ use rwkv_config::{
 use wandb::LogData;
 
 use crate::{
-    logger::wandb::{
-        WandbLogger,
-        WandbLoggerConfig,
-        init_logger_blocking,
-        init_metric_logger_blocking,
-    },
+    logger::wandb::{WandbLogger, WandbLoggerConfig, init_logger, init_metric_logger},
     renderer::BarMetricsRenderer,
     utils::{auto_create_directory, read_record_file},
 };
-
-fn is_path_like(s: &str) -> bool {
-    s.contains('/') || s.contains('\\')
-}
 
 fn resolve_path(base_dir: &Path, path: &str) -> String {
     let p = Path::new(path);
@@ -61,7 +56,7 @@ fn resolve_path(base_dir: &Path, path: &str) -> String {
 }
 
 fn resolve_model_cfg_path(config_dir: &Path, train_cfg_dir: &Path, model_cfg: &str) -> PathBuf {
-    if is_path_like(model_cfg) {
+    if model_cfg.contains('/') || model_cfg.contains('\\') {
         let p = PathBuf::from(model_cfg);
         if p.is_absolute() {
             p
@@ -73,6 +68,16 @@ fn resolve_model_cfg_path(config_dir: &Path, train_cfg_dir: &Path, model_cfg: &s
     }
 }
 
+/// Loads a named train config and its referenced model config from a config root.
+///
+/// The train config is read from `config_dir/train/{train_cfg_name}.toml`.
+/// Plain model config names are resolved as `config_dir/model/{name}.toml`;
+/// path-like model config values are resolved relative to the train config
+/// directory unless they are absolute paths.
+///
+/// # Panics
+///
+/// Panics if either TOML file cannot be read or deserialized.
 pub fn init_cfg<P: AsRef<Path>>(
     config_dir: P,
     train_cfg_name: &str,
@@ -110,6 +115,11 @@ pub fn init_cfg<P: AsRef<Path>>(
     (model_cfg_builder, train_cfg_builder)
 }
 
+/// Loads model and train configs from explicit TOML paths.
+///
+/// # Panics
+///
+/// Panics if either TOML file cannot be read or deserialized.
 pub fn init_cfg_paths<P1: AsRef<Path>, P2: AsRef<Path>>(
     model_cfg_path: P1,
     train_cfg_path: P2,
@@ -129,6 +139,18 @@ pub fn init_cfg_paths<P1: AsRef<Path>, P2: AsRef<Path>>(
     (model_cfg_builder, train_cfg_builder)
 }
 
+/// Initializes experiment logging and updates the train builder with record state.
+///
+/// Returns the canonical experiment log directory. The directory is created from
+/// the configured experiment log base path and experiment name. The function also
+/// initializes stdout/file tracing when tracing has not already been installed,
+/// reads any configured record file, and writes that record path back into the
+/// train config builder.
+///
+/// # Panics
+///
+/// Panics if required builder fields are missing, the log directory cannot be
+/// created or canonicalized, or the canonical log path is not valid UTF-8.
 pub fn init_log(train_cfg_builder: &mut FinalTrainConfigBuilder) -> PathBuf {
     let full_experiment_log_path = auto_create_directory(
         auto_create_directory(PathBuf::from(
@@ -167,7 +189,15 @@ pub fn init_log(train_cfg_builder: &mut FinalTrainConfigBuilder) -> PathBuf {
     full_experiment_log_path
 }
 
+/// Initializes backend devices from finalized training configuration.
 pub trait BackendDeviceInit: Backend {
+    /// Creates and seeds the backend devices used by training.
+    ///
+    /// # Panics
+    ///
+    /// Implementations may panic if required train config fields are missing,
+    /// requested device indexes cannot be represented, or the requested backend
+    /// devices are unavailable.
     fn init_devices(train_cfg_builder: &FinalTrainConfigBuilder) -> Vec<Self::Device>;
 }
 
@@ -181,6 +211,13 @@ where
     }
 }
 
+/// Initializes backend devices from finalized training configuration.
+pub fn init_devices<B: BackendDeviceInit>(
+    train_cfg_builder: &FinalTrainConfigBuilder,
+) -> Vec<B::Device> {
+    B::init_devices(train_cfg_builder)
+}
+
 #[cfg(feature = "fusion")]
 impl<B> BackendDeviceInit for Fusion<B>
 where
@@ -191,7 +228,6 @@ where
     }
 }
 
-#[cfg(feature = "cubecl")]
 impl<R, F, I, BT> BackendDeviceInit for CubeBackend<R, F, I, BT>
 where
     R: CubeRuntime,
@@ -213,10 +249,10 @@ where
             if requested <= 1 {
                 vec![DeviceId::new(4, 0)]
             } else {
-                let available_discrete = <R::Device as CubeDevice>::device_count(0);
-                let available_integrated = <R::Device as CubeDevice>::device_count(1);
-                let available_virtual = <R::Device as CubeDevice>::device_count(2);
-                let available_cpu = <R::Device as CubeDevice>::device_count(3);
+                let available_discrete = Self::device_count(0);
+                let available_integrated = Self::device_count(1);
+                let available_virtual = Self::device_count(2);
+                let available_cpu = Self::device_count(3);
 
                 let type_id = if available_discrete >= requested {
                     0
@@ -236,13 +272,17 @@ where
                 };
 
                 (0..requested)
-                    .map(|i| DeviceId::new(type_id, i as u32))
+                    .map(|i| {
+                        DeviceId::new(type_id, u16::try_from(i).expect("device index exceeds u16"))
+                    })
                     .collect()
             }
         } else {
-            let available = <R::Device as CubeDevice>::device_count_total();
+            let available = Self::device_count(0);
             let count = requested.min(available.max(1));
-            (0..count).map(|i| DeviceId::new(0, i as u32)).collect()
+            (0..count)
+                .map(|i| DeviceId::new(0, u16::try_from(i).expect("device index exceeds u16")))
+                .collect()
         };
 
         let devices = device_ids
@@ -272,12 +312,11 @@ where
     }
 }
 
-pub fn init_devices<B: BackendDeviceInit>(
-    train_cfg_builder: &FinalTrainConfigBuilder,
-) -> Vec<B::Device> {
-    B::init_devices(train_cfg_builder)
-}
-
+/// Creates the asynchronous CSV-like file logger for training metrics.
+///
+/// The logger writes an initial
+/// `global_step,epoch,step_in_epoch,learning_rate,loss` header to
+/// `training_metrics.log` under `exp_log_path`.
 pub fn init_file_logger(exp_log_path: &Path) -> AsyncLogger<String> {
     let mut file_logger =
         AsyncLogger::new(FileLogger::new(exp_log_path.join("training_metrics.log")));
@@ -286,6 +325,14 @@ pub fn init_file_logger(exp_log_path: &Path) -> AsyncLogger<String> {
     file_logger
 }
 
+/// Initializes the asynchronous Weights & Biases scalar logger when enabled.
+///
+/// Returns `None` when `TRAIN_CFG.upload_to_wandb` is false.
+///
+/// # Panics
+///
+/// Panics if the global train config has not been initialized, or if WandB
+/// upload is enabled without the required API key or project name.
 pub fn init_wandb_logger() -> Option<AsyncLogger<LogData>> {
     let timestamp = Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
     let mut wandb_logger: Option<AsyncLogger<LogData>> = None;
@@ -306,12 +353,20 @@ pub fn init_wandb_logger() -> Option<AsyncLogger<LogData>> {
         } else {
             warn!("wandb entity name missing, falling back to default entity");
         }
-        wandb_logger = Some(init_logger_blocking(config));
+        wandb_logger = Some(init_logger(config));
         info!("Wandb logger initialized.");
     }
     wandb_logger
 }
 
+/// Initializes the direct Weights & Biases metric logger when enabled.
+///
+/// Returns `None` when `TRAIN_CFG.upload_to_wandb` is false.
+///
+/// # Panics
+///
+/// Panics if the global train config has not been initialized, or if WandB
+/// upload is enabled without the required API key or project name.
 pub fn init_wandb_metric_logger() -> Option<WandbLogger> {
     let timestamp = Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
     let mut wandb_logger: Option<WandbLogger> = None;
@@ -332,12 +387,20 @@ pub fn init_wandb_metric_logger() -> Option<WandbLogger> {
         } else {
             warn!("wandb entity name missing, falling back to default entity");
         }
-        wandb_logger = Some(init_metric_logger_blocking(config));
+        wandb_logger = Some(init_metric_logger(config));
         info!("Wandb metric logger initialized.");
     }
     wandb_logger
 }
 
+/// Creates the training metrics renderer and its interrupter.
+///
+/// Uses the TUI renderer when `TRAIN_CFG.use_tui` is true and the `tui` feature
+/// is enabled. Otherwise it falls back to the bar renderer.
+///
+/// # Panics
+///
+/// Panics if the global train config has not been initialized.
 pub fn init_renderer() -> (Interrupter, Box<dyn MetricsRenderer>) {
     let interrupter = Interrupter::new();
     if TRAIN_CFG.get().unwrap().use_tui {
@@ -345,21 +408,15 @@ pub fn init_renderer() -> (Interrupter, Box<dyn MetricsRenderer>) {
         {
             return (
                 interrupter.clone(),
-                Box::new(TuiMetricsRenderer::new(interrupter, None)),
+                Box::new(TuiMetricsRendererWrapper::new(interrupter, None)),
             );
         }
         #[cfg(not(feature = "tui"))]
         {
             warn!("use_tui=true but feature \"tui\" is disabled, falling back to bar renderer");
         }
-    } else {
-        return (
-            interrupter,
-            Box::new(BarMetricsRenderer::new(
-                TRAIN_CFG.get().unwrap().num_mini_epochs_auto,
-            )),
-        );
     }
+
     (
         interrupter,
         Box::new(BarMetricsRenderer::new(

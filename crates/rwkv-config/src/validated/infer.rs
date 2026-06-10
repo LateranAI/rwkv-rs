@@ -8,20 +8,34 @@ use crate::raw::infer::GenerationConfig;
 
 #[derive(Clone, Debug, Serialize, ConfigBuilder)]
 #[config_builder(raw = "crate::raw::infer::RawInferConfig", cell = "INFER_CFG")]
+/// Final validated inference server configuration used at runtime.
 pub struct FinalInferConfig {
     // HTTP
+    /// Final HTTP bind address.
     pub http_bind_addr: String,
+    /// Final request body limit in bytes.
     pub request_body_limit_bytes: usize,
+    /// Final SSE keep-alive interval in milliseconds.
     pub sse_keep_alive_ms: u64,
+    /// Final optional CORS origin allowlist.
     pub allowed_origins: Option<Vec<String>>,
     #[serde(skip_serializing)]
+    /// Final optional API key for authenticated requests.
     pub api_key: Option<String>,
 
     // Multi-model deployment
+    /// Final generation model deployment list.
     pub models: Vec<GenerationConfig>,
 }
 
 impl FinalInferConfigBuilder {
+    /// Checks final inference builder invariants before publishing the config.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `models` has not been loaded, no model is configured, a
+    /// model name is empty or duplicated, required model paths are empty,
+    /// device IDs are empty, or model batch/context limits are missing or zero.
     pub fn check(&self) {
         let models = self.get_models().unwrap();
         assert!(
@@ -72,4 +86,5 @@ impl FinalInferConfigBuilder {
     }
 }
 
+/// Global runtime inference configuration cell.
 pub static INFER_CFG: OnceCell<Arc<FinalInferConfig>> = OnceCell::new();

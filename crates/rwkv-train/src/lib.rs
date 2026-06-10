@@ -2,22 +2,21 @@
 #![warn(rustdoc::broken_intra_doc_links)]
 #![warn(rustdoc::invalid_html_tags)]
 
-//! `rwkv-train` 暴露训练期使用的数据, 优化与日志组件.
+//! Training support for RWKV data loading, learner setup, optimization, logging,
+//! and metric rendering.
 
 #[macro_use]
 extern crate derive_new;
 
-#[cfg(feature = "train")]
+/// Dataset adapters and training sample scheduling.
 pub mod data;
-#[cfg(feature = "train")]
+/// Learner initialization and training metric output types.
 pub mod learner;
-#[cfg(feature = "train")]
+/// Logging integrations used by training loops.
 pub mod logger;
-#[cfg(feature = "train")]
+/// Optimizer configuration and scheduler helpers.
 pub mod optim;
-#[cfg(feature = "train")]
+/// Metric renderers for training progress.
 pub mod renderer;
-#[cfg(all(feature = "train", feature = "trace"))]
-pub mod trace;
-#[cfg(feature = "train")]
+/// Shared filesystem and record-file utilities.
 pub mod utils;

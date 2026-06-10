@@ -1,0 +1,12 @@
+[files]
+extend-exclude = [
+    "crates/rwkv-data/testdata/tokenizer/rwkv_vocab_v20230424.txt",
+    "vocab/rwkv_vocab_v20230424.txt",
+]
+
+[default.extend-identifiers]
+NdArray = "NdArray"
+
+[default.extend-words]
+arange = "arange"
+Nd = "Nd"

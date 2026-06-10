@@ -1,62 +1,64 @@
 [package]
 name = "rwkv"
-version = "0.1.0"
-edition = "2024"
-description = "Facade crate that re-exports rwkv-rs training, inference, data, and agent APIs"
-license = "Apache-2.0"
+authors = ["caizus <18930215187@163.com>"]
+categories = ["science", "algorithms"]
+keywords = ["rwkv", "llm", "inference", "deep-learning", "burn"]
+
+description = "practical and extensible RWKV toolkit in Rust"
+documentation = "https://docs.rs/rwkv"
+repository = "https://github.com/rwkv-rs/rwkv-rs"
+
+rust-version = "1.95"
+
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+version.workspace = true
 
 [features]
-default = ["std", "nn"]
-std = ["burn/std", "rwkv-train?/std"]
-train = [
-    "dep:rwkv-train",
-    "rwkv-train/train",
-    "burn/train",
-    "autodiff",
-    "dataset",
-    "data",
-    "nn",
-]
-tui = ["burn/tui", "rwkv-train?/tui"]
-metrics = ["burn/metrics", "rwkv-train?/metrics"]
-dataset = ["burn/dataset"]
-collective = ["burn/collective", "rwkv-train?/collective"]
+default = ["nn", "config"]
+store = ["dep:burn-store"]
+
+config = ["dep:rwkv-config"]
 data = ["dep:rwkv-data"]
 nn = ["dep:rwkv-nn"]
-store = [
-    "burn/store",
-    "dep:burn-store",
-    "burn-store/std",
-    "burn-store/pytorch",
-    "burn-store/burnpack",
-    "burn-store/memmap",
-]
+train = ["dep:rwkv-train"]
+#infer = ["dep:rwkv-infer"]
+#eval = ["dep:rwkv-eval"]
 
-autodiff = ["burn/autodiff"]
+train-tui = ["train", "rwkv-train/tui"]
+train-metrics = ["train", "rwkv-train/metrics"]
+train-collective = ["train", "rwkv-train/collective"]
+train-trace = ["train", "rwkv-train/trace"]
+
+wgpu = ["burn/wgpu", "rwkv-nn?/wgpu", "rwkv-train?/wgpu"]
+vulkan = ["wgpu", "burn/vulkan", "rwkv-nn?/vulkan", "rwkv-train?/vulkan"]
+webgpu = ["wgpu", "burn/webgpu", "rwkv-nn?/webgpu", "rwkv-train?/webgpu"]
+metal = ["wgpu", "burn/metal", "rwkv-nn?/metal", "rwkv-train?/metal"]
+cuda = ["burn/cuda", "rwkv-nn?/cuda", "rwkv-train?/cuda"]
+rocm = ["burn/rocm", "rwkv-nn?/rocm", "rwkv-train?/rocm"]
+cpu = ["burn/cpu", "rwkv-nn?/cpu", "rwkv-train?/cpu"]
 fusion = ["burn/fusion", "rwkv-nn?/fusion", "rwkv-train?/fusion"]
-cubecl = ["burn/cubecl", "rwkv-train?/cubecl"]
-autotune = ["burn/autotune"]
-autotune-checks = ["burn/autotune-checks"]
+autotune = ["rwkv-nn?/autotune", "rwkv-train?/autotune"]
+autotune-checks = ["autotune", "rwkv-nn?/autotune-checks", "rwkv-train?/autotune-checks"]
 
-simd = ["burn/simd"]
-wgpu = ["burn/wgpu"]
-vulkan = ["wgpu", "burn/vulkan"]
-webgpu = ["wgpu", "burn/webgpu"]
-metal = ["wgpu", "burn/metal"]
-cuda = ["burn/cuda"]
-rocm = ["burn/rocm"]
-cpu = ["burn/cpu"]
+#infer-http = ["infer", "rwkv-infer/http"]
+#infer-ipc = ["infer", "rwkv-infer/ipc"]
 
-infer = ["dep:rwkv-infer", "rwkv-infer/http", "data"]
-infer-ipc = ["infer", "rwkv-infer/ipc"]
-trace = ["rwkv-infer?/trace", "rwkv-train?/trace", "rwkv-nn?/trace"]
+#eval-sandbox = ["eval", "rwkv-eval/sandbox"]
 
 [dependencies]
-burn = { workspace = true, default-features = false, features = [] }
+burn = { workspace = true, default-features = false, features = ["std"] }
 burn-store = { workspace = true, default-features = false, optional = true }
 
-rwkv-config = { path = "../rwkv-config" }
+rwkv-config = { path = "../rwkv-config", optional = true }
 rwkv-data = { path = "../rwkv-data", optional = true }
 rwkv-nn = { path = "../rwkv-nn", default-features = false, optional = true }
 rwkv-train = { path = "../rwkv-train", default-features = false, optional = true }
-rwkv-infer = { path = "../rwkv-infer", default-features = false, optional = true }
+#rwkv-infer = { path = "../rwkv-infer", default-features = false, optional = true }
+#rwkv-eval = { path = "../rwkv-eval", default-features = false, optional = true }
+#rwkv-test = { path = "../rwkv-test", default-features = false, optional = true }
+
+
+[lints]
+workspace = true

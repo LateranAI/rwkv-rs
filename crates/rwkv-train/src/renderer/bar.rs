@@ -1,4 +1,8 @@
-use std::{sync::Arc, time::Instant};
+//! Progress-bar based metric renderer for Burn training loops.
+
+use std::sync::Arc;
+#[cfg(feature = "trace")]
+use std::time::Instant;
 
 use burn::train::{
     metric::{MetricDefinition, MetricId},
@@ -22,7 +26,7 @@ const LEARNING_RATE_METRIC_NAME: &str = "Learning Rate";
 
 const ITERATION_SPEED_METRIC_NAME: &str = "Iteration Speed";
 
-/// Progress bar renderer for training metrics
+/// Progress-bar renderer for training and validation metrics.
 pub struct BarMetricsRenderer {
     pb: ProgressBar,
     epoch_index: usize,
@@ -35,10 +39,17 @@ pub struct BarMetricsRenderer {
     metric_id_learning_rate: MetricId,
     metric_id_iteration_speed: MetricId,
     tokens_per_step: f64,
+    #[cfg(feature = "trace")]
     last_render_at: Option<Instant>,
 }
 
 impl BarMetricsRenderer {
+    /// Creates a renderer for a fixed number of epochs.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the progress-bar template is invalid or if the global training
+    /// configuration has not been initialized before constructing the renderer.
     pub fn new(num_epochs: usize) -> Self {
         let pb = ProgressBar::new(100);
 
@@ -68,6 +79,7 @@ impl BarMetricsRenderer {
             tokens_per_step: (TRAIN_CFG.get().unwrap().context_length
                 * TRAIN_CFG.get().unwrap().batch_size_per_device)
                 as f64,
+            #[cfg(feature = "trace")]
             last_render_at: None,
         }
     }

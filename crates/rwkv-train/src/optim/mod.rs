@@ -1,5 +1,8 @@
-//! 训练优化模块集中管理梯度裁剪, 学习率调度与参数更新策略.
+//! Training optimization components for gradient clipping, learning-rate scheduling, and parameter updates.
 
+/// Gradient clipping configuration helpers.
 pub mod grad_clipper;
+/// Learning-rate scheduler implementations.
 pub mod lr_scheduler;
+/// Optimizer implementations and parameter grouping.
 pub mod optimizer;

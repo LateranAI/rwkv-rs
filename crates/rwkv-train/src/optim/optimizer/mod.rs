@@ -1,3 +1,5 @@
+//! Optimizer wrappers that apply RWKV-specific parameter groups.
+
 mod grouping;
 mod splitter;
 
@@ -12,22 +14,37 @@ use burn_optim::{
     adaptor::OptimizerAdaptor,
     grad_clipping::GradientClippingConfig,
 };
+/// Parameter grouping modes supported by the grouped optimizer.
 pub use grouping::ParamGroupingMode;
 use grouping::{ParamGrouperVisitor, ParamGroups};
 use splitter::{split_grads, split_grads_multi};
 
+/// Configuration for an AdamW optimizer split across RWKV parameter groups.
 #[derive(Config, Debug)]
 pub struct GroupedOptimizerConfig {
+    /// AdamW beta1 coefficient.
     pub beta_1: f32,
+    /// AdamW beta2 coefficient.
     pub beta_2: f32,
+    /// AdamW epsilon value.
     pub epsilon: f32,
+    /// Weight decay applied to matrix-like weight parameters.
     pub weight_decay: f32,
+    /// Learning-rate multiplier applied to the high-learning-rate group.
     #[config(default = 5.0)]
     pub high_lr_scale: f64,
+    /// Optional gradient clipping configuration applied to each internal optimizer.
     pub grad_clipping: Option<GradientClippingConfig>,
 }
 
 impl GroupedOptimizerConfig {
+    /// Builds a grouped optimizer for the provided model and grouping mode.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `grouping_mode` is [`ParamGroupingMode::StateTune`] and the
+    /// model has no trainable parameter with the expected `state.state` path
+    /// suffix.
     pub fn init<B: AutodiffBackend, M: AutodiffModule<B>>(
         &self,
         model: &M,
@@ -65,6 +82,7 @@ impl GroupedOptimizerConfig {
     }
 }
 
+/// Optimizer that routes parameter groups through AdamW instances with different decay rules.
 #[derive(Clone)]
 pub struct GroupedOptimizer<B, M>
 where

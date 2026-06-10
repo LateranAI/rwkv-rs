@@ -1,6 +1,17 @@
-#![warn(missing_docs)]
-#![warn(rustdoc::broken_intra_doc_links)]
-#![warn(rustdoc::invalid_html_tags)]
+//! Example evaluation crate placeholder.
 
-pub mod init;
-pub mod paths;
+/// Returns the sum of two integers.
+pub fn add(left: u64, right: u64) -> u64 {
+    left + right
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_works() {
+        let result = add(2, 2);
+        assert_eq!(result, 4);
+    }
+}

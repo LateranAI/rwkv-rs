@@ -11,6 +11,11 @@ use crate::{
     tokenizer::Tokenizer,
 };
 
+/// Filters text by tokenizer tokens-per-character ratio.
+///
+/// Empty text is excluded. Text shorter than 50 Unicode scalar values bypasses
+/// the ratio check and is kept. Longer text is kept when token count divided by
+/// character count is in `0.08..=0.85`.
 pub struct TokenizerCompressionFilterStep {
     writer: Arc<dyn Writer + Send + Sync + 'static>,
     vocab_path: String,
@@ -18,6 +23,9 @@ pub struct TokenizerCompressionFilterStep {
 }
 
 impl TokenizerCompressionFilterStep {
+    /// Creates a tokenizer compression-ratio filter.
+    ///
+    /// Call [`set_vocab_path`](Self::set_vocab_path) before running the step.
     pub fn new(writer: Arc<dyn Writer + Send + Sync + 'static>) -> Self {
         Self {
             writer,
@@ -26,6 +34,7 @@ impl TokenizerCompressionFilterStep {
         }
     }
 
+    /// Sets the tokenizer vocabulary path and clears the cached tokenizer.
     pub fn set_vocab_path(&mut self, vocab_path: String) {
         self.vocab_path = vocab_path;
 
@@ -92,6 +101,12 @@ impl Step for TokenizerCompressionFilterStep {
         Arc::clone(&self.writer)
     }
 
+    /// Applies the tokenizer ratio threshold to each item.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the tokenizer mutex is poisoned, the vocabulary path has not
+    /// been configured, or the tokenizer vocabulary cannot be loaded.
     fn process_batch(&self, batch: Vec<Cow<'static, str>>) -> Vec<StepOutcome> {
         let tokenizer = self.tokenizer();
 
@@ -105,5 +120,68 @@ impl Step for TokenizerCompressionFilterStep {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{future::Future, path::PathBuf, pin::Pin};
+
+    use tokio::sync::mpsc::Receiver;
+
+    use super::*;
+    use crate::processor::file::DataItem;
+
+    struct NoopWriter;
+
+    impl Writer for NoopWriter {
+        fn run(&self, _rx: Receiver<DataItem>) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(async {})
+        }
+    }
+
+    fn vocab_path() -> String {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vocab/rwkv_vocab_v20230424.txt")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn process_batch() {
+        let mut filter = TokenizerCompressionFilterStep::new(Arc::new(NoopWriter));
+        let normal_long = "The quick brown fox jumps over the lazy dog. ".repeat(4);
+        let emoji_heavy = "😀".repeat(64);
+
+        filter.set_vocab_path(vocab_path());
+
+        let outcomes = filter.process_batch(vec![
+            Cow::Borrowed(""),
+            Cow::Borrowed("short text"),
+            Cow::Owned(normal_long.clone()),
+            Cow::Owned(emoji_heavy.clone()),
+        ]);
+
+        assert_eq!(outcomes.len(), 4);
+
+        match &outcomes[0] {
+            StepOutcome::Exclude(data) => assert_eq!(data.as_ref(), ""),
+            StepOutcome::Keep(_) => panic!("expected Exclude"),
+        }
+
+        match &outcomes[1] {
+            StepOutcome::Keep(data) => assert_eq!(data.as_ref(), "short text"),
+            StepOutcome::Exclude(_) => panic!("expected Keep"),
+        }
+
+        match &outcomes[2] {
+            StepOutcome::Keep(data) => assert_eq!(data.as_ref(), normal_long),
+            StepOutcome::Exclude(_) => panic!("expected Keep"),
+        }
+
+        match &outcomes[3] {
+            StepOutcome::Exclude(data) => assert_eq!(data.as_ref(), emoji_heavy),
+            StepOutcome::Keep(_) => panic!("expected Exclude"),
+        }
     }
 }

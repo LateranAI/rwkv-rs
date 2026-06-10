@@ -244,7 +244,7 @@ impl Tokenizer {
     fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
         let hex = hex.replace("\\x", "");
 
-        if hex.len() % 2 != 0 {
+        if !hex.len().is_multiple_of(2) {
             return None;
         }
 
@@ -263,5 +263,119 @@ impl Tokenizer {
         }
 
         Some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs::File,
+        io::{self, Write},
+        path::PathBuf,
+    };
+
+    use tempfile::{TempDir, tempdir};
+
+    use super::Tokenizer;
+
+    const SAMPLE_TEXT: &str = "Today is a beautiful day. 今天是美好的一天。";
+    const SAMPLE_TOKEN_IDS: [u16; 16] = [
+        33520, 4600, 332, 59219, 21509, 47, 33, 10381, 11639, 13091, 15597, 11685, 14734, 10250,
+        11639, 10080,
+    ];
+
+    fn real_vocab_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vocab/rwkv_vocab_v20230424.txt")
+    }
+
+    fn write_vocab(lines: &[&str]) -> (TempDir, PathBuf) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("vocab.txt");
+        let mut file = File::create(&path).unwrap();
+
+        for line in lines {
+            writeln!(file, "{line}").unwrap();
+        }
+
+        (dir, path)
+    }
+
+    fn tokenizer() -> Tokenizer {
+        Tokenizer::new(real_vocab_path().to_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn new() {
+        let (_dir, path) = write_vocab(&["1 'a' 1", r"2 b'\xff' 1"]);
+        let tokenizer = Tokenizer::new(path.to_str().unwrap()).unwrap();
+
+        assert_eq!(tokenizer.vocab_size(), 3);
+        assert_eq!(tokenizer.token_bytes(1), b"a");
+        assert_eq!(tokenizer.token_bytes(2), &[0xff]);
+
+        let (_dir, path) = write_vocab(&["1 'abc' 2"]);
+        let error = Tokenizer::new(path.to_str().unwrap()).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn encode() {
+        let tokenizer = tokenizer();
+
+        assert_eq!(tokenizer.encode(SAMPLE_TEXT, false), SAMPLE_TOKEN_IDS);
+
+        let mut with_end_of_doc = SAMPLE_TOKEN_IDS.to_vec();
+        with_end_of_doc.push(0);
+        assert_eq!(tokenizer.encode(SAMPLE_TEXT, true), with_end_of_doc);
+    }
+
+    #[test]
+    fn encode_batch() {
+        let tokenizer = tokenizer();
+        let texts = vec![
+            "Today is a beautiful day.".to_string(),
+            " 今天是美好的一天。".to_string(),
+        ];
+
+        assert_eq!(
+            tokenizer.encode_batch(texts, false),
+            vec![
+                vec![33520, 4600, 332, 59219, 21509, 47],
+                vec![
+                    33, 10381, 11639, 13091, 15597, 11685, 14734, 10250, 11639, 10080
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn decode() {
+        let tokenizer = tokenizer();
+
+        assert_eq!(tokenizer.decode(SAMPLE_TOKEN_IDS.to_vec()), SAMPLE_TEXT);
+
+        let (_dir, path) = write_vocab(&[r"1 b'\xff' 1"]);
+        let tokenizer = Tokenizer::new(path.to_str().unwrap()).unwrap();
+
+        assert_eq!(tokenizer.decode(vec![1]), "\u{fffd}");
+        assert_eq!(tokenizer.decode(vec![99]), "");
+    }
+
+    #[test]
+    fn encode_decode_roundtrip() {
+        let tokenizer = tokenizer();
+
+        for text in [
+            "The quick brown fox jumps over the lazy dog.",
+            "今天天气很好。",
+            "RWKV tokenizer: English, 中文, punctuation, and numbers 123.",
+            "line one\nline two\r\nline three",
+            "\tcontrol\x00bytes\x1f",
+        ] {
+            let token_ids = tokenizer.encode(text, false);
+
+            assert_eq!(tokenizer.decode(token_ids), text);
+        }
     }
 }

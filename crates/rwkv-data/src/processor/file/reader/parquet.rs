@@ -16,10 +16,16 @@ use tokio::sync::mpsc::{Receiver, channel};
 
 use crate::processor::file::{DataItem, Reader, find_common_prefix, generate_relative_name};
 
+/// Converts a Parquet row into the typed record used by [`ParquetReader`].
 pub trait FromParquetRow: Sized {
+    /// Builds one typed record from a Parquet row.
     fn from_row(row: &Row) -> Self;
 }
 
+/// Reads Parquet files and converts each row into text.
+///
+/// Each input file emits one [`DataItem::FileStart`] followed by 4096-item
+/// batches. Parquet IO runs on a blocking task.
 pub struct ParquetReader<T, F>
 where
     T: FromParquetRow + Send + 'static,
@@ -36,6 +42,7 @@ where
     T: FromParquetRow + Send + 'static,
     F: Fn(T) -> Cow<'static, str> + Send + Sync + 'static,
 {
+    /// Creates a Parquet reader over the given paths.
     pub fn new(paths: Vec<PathBuf>, converter: F) -> Self {
         let common_prefix = find_common_prefix(&paths);
 
@@ -53,6 +60,12 @@ where
     T: FromParquetRow + Send + 'static,
     F: Fn(T) -> Cow<'static, str> + Send + Sync + 'static,
 {
+    /// Starts a blocking task that reads all configured Parquet files.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a file cannot be opened, the Parquet reader or row iterator
+    /// cannot be created, or a row cannot be read.
     fn run(&self) -> Pin<Box<dyn Future<Output = Receiver<DataItem>> + Send + '_>> {
         let paths = self.paths.clone();
 
@@ -80,11 +93,11 @@ where
 
                     let reader = SerializedFileReader::new(file).unwrap();
 
-                    let mut iter = reader.get_row_iter(None).unwrap();
+                    let iter = reader.get_row_iter(None).unwrap();
 
                     let mut batch: Vec<Cow<'static, str>> = Vec::with_capacity(BATCH_SIZE);
 
-                    while let Some(row) = iter.next() {
+                    for row in iter {
                         let row = row.unwrap();
 
                         let parsed = T::from_row(&row);

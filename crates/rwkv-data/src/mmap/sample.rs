@@ -1,11 +1,19 @@
+//! Deterministic sample scheduling utilities for mmap datasets.
+
+/// Deterministic offset sampler for distributed dataset traversal.
 pub struct Sampler {
+    /// Number of devices participating in the traversal.
     pub num_devices: u64,
+    /// Zero-based index of this device.
     pub device_index: u64,
+    /// Number of samples assigned per mini-epoch.
     pub samples_per_epoch: u64,
+    /// Prime modulus used to permute sample offsets.
     pub magic_prime: u64,
 }
 
 impl Sampler {
+    /// Creates a sampler with the provided distributed traversal parameters.
     pub fn new(
         num_devices: u64,
         device_index: u64,
@@ -20,6 +28,13 @@ impl Sampler {
         }
     }
 
+    /// Computes the base sample offset for an item in a mini-epoch.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `magic_prime` is zero because modulo by zero is undefined.
+    /// In debug builds, arithmetic overflow in the offset calculation may also
+    /// panic.
     pub fn get_base_offset(&self, index: u64, mini_epoch_index: u64) -> u64 {
         let unique_sample_index = 1
             + mini_epoch_index * self.samples_per_epoch
@@ -38,6 +53,9 @@ impl Sampler {
     }
 }
 
+/// Finds the largest prime below `num_slots` that is congruent to 2 modulo 3.
+///
+/// Returns `0` when no such prime exists.
 pub fn calculate_magic_prime(num_slots: u64) -> u64 {
     (0..num_slots)
         .rev()

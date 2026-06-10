@@ -1,3 +1,11 @@
+//! Legacy mmap `.bin/.idx` token-stream reader.
+//!
+//! The legacy `.idx` sidecar starts with `MMIDIDX\0\0`, an eight-byte version
+//! field `[1, 0, 0, 0, 0, 0, 0, 0]`, a dtype byte, the line count, an unused
+//! boundary count, and one `u32` token count per line. The `.bin` file stores
+//! contiguous `u16` token units with no modern 92-byte header. Public offsets
+//! and lengths are expressed in logical tokens.
+
 use std::{borrow::Cow, fs::File, io::Read, marker::PhantomData, mem::size_of, path::Path};
 
 use bytemuck::try_cast_slice;
@@ -14,8 +22,11 @@ const RWKV_MMAP_DTYPE_U16: u8 = 8;
 /// 旧版 RWKV `.bin/.idx` 读取器，实现与新版 `BinReader` 对齐的接口。
 /// Legacy RWKV `.bin/.idx` reader reusing the modern `BinReader` interface.
 pub struct BinReader<T: TokenUnit> {
+    /// Number of logical tokens computed from the legacy `.idx` sidecar.
     pub num_tokens: u64,
+    /// Number of serialized units that make up one logical token.
     pub num_units_per_token: u64,
+    /// Token unit dtype from the legacy `.idx` sidecar.
     pub dtype: TokenUnitDType,
     mmap: Mmap,
     metadata: Metadata,
@@ -25,6 +36,14 @@ pub struct BinReader<T: TokenUnit> {
 impl<T: TokenUnit> BinReader<T> {
     /// 构建旧版 mmap 读取器；自动根据 `.bin` 路径定位 `.idx`。
     /// Build legacy mmap reader; derive the companion `.idx` from the `.bin` path.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the `.bin` file cannot be opened or memory-mapped, the
+    /// companion `.idx` file cannot be opened or read, the legacy header or
+    /// version is invalid, the dtype is unsupported or does not match `T`, the
+    /// token-unit size is not `u16`, expected file size calculation overflows,
+    /// or the `.bin` file size does not match `.idx` metadata.
     pub fn new<P: AsRef<Path>>(path: P) -> Self {
         let bin_path = path.as_ref();
         let mut idx_path = bin_path.to_path_buf();
@@ -90,6 +109,12 @@ impl<T: TokenUnit> BinReader<T> {
 
     /// 读取 magic_prime，保持与新版读取器一致的检测逻辑。
     /// Derive `magic_prime` matching the new reader's validation rules.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `ctx_len` is zero, the dataset is too small for the context
+    /// length, no valid prime exists in the computed slot range, or the chosen
+    /// prime is outside the expected dataset-size range.
     pub fn get_magic_prime(&self, ctx_len: u64) -> u64 {
         if ctx_len == 0 {
             panic!("Context length must be positive.");
@@ -122,6 +147,16 @@ impl<T: TokenUnit> BinReader<T> {
 
     /// 提供给定偏移的 Token 窗口，若越界则自动回绕。
     /// Fetch a token window with wraparound semantics.
+    ///
+    /// If the requested window reaches the end of the token stream, reading
+    /// wraps around to the first token and returns an owned buffer. Non-wrapped
+    /// reads borrow directly from the mmap.
+    ///
+    /// # Panics
+    ///
+    /// Panics if offset or length arithmetic overflows after conversion to
+    /// `usize`, if unchecked mmap slice bounds are outside the file, or if the
+    /// selected bytes cannot be cast to `T` token units.
     pub fn get(&'_ self, offset: u64, length: u64) -> Cow<'_, [T]> {
         let unit_size = self.dtype.get_token_unit_size();
         let unit_offset = (offset * self.num_units_per_token) as usize;
@@ -170,10 +205,15 @@ fn ensure_dataset_scale(num_tokens: usize, context_length: usize) {
 /// Metadata extracted from `.idx`, describing dataset structure.
 #[derive(Clone, Debug)]
 pub struct Metadata {
+    /// Token unit dtype declared by the legacy sidecar.
     pub dtype: TokenUnitDType,
+    /// Number of logical input lines recorded in the sidecar.
     pub num_lines: usize,
+    /// Total number of logical tokens across all lines.
     pub num_tokens: usize,
+    /// Total number of serialized token units in the `.bin` file.
     pub num_token_units: usize,
+    /// Number of serialized units that make up one logical token.
     pub num_units_per_token: usize,
 }
 
@@ -248,4 +288,71 @@ fn read_exact<const N: usize>(file: &mut File, what: &str) -> [u8; N] {
     file.read_exact(&mut buf)
         .unwrap_or_else(|_| panic!("读取idx文件失败: {}", what));
     buf
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs::File, io::Write};
+
+    use serde::Deserialize;
+    use tempfile::tempdir;
+
+    use super::{BinReader, MMAP_MAGIC_HDR, RWKV_MMAP_DTYPE_U16, RWKV_MMAP_VERSION};
+    use crate::mmap::dtype::TokenUnitDType;
+
+    #[derive(Debug, Deserialize)]
+    struct LegacyJsonlSample {
+        tokens: Vec<u16>,
+    }
+
+    #[test]
+    fn bin_reader_get() {
+        let jsonl = [
+            r#"{"tokens":[1,2,3]}"#,
+            r#"{"tokens":[4,5]}"#,
+            r#"{"tokens":[6,7,8,9]}"#,
+        ];
+        let samples = jsonl
+            .iter()
+            .map(|line| sonic_rs::from_str::<LegacyJsonlSample>(line).unwrap())
+            .collect::<Vec<_>>();
+
+        let dir = tempdir().unwrap();
+        let bin_path = dir.path().join("legacy.bin");
+        let mut idx_path = bin_path.clone();
+        idx_path.set_extension("idx");
+
+        let mut bin_file = File::create(&bin_path).unwrap();
+        for token in samples.iter().flat_map(|sample| &sample.tokens) {
+            bin_file.write_all(&token.to_le_bytes()).unwrap();
+        }
+
+        let mut idx_file = File::create(&idx_path).unwrap();
+        idx_file.write_all(MMAP_MAGIC_HDR).unwrap();
+        idx_file.write_all(&RWKV_MMAP_VERSION).unwrap();
+        idx_file.write_all(&[RWKV_MMAP_DTYPE_U16]).unwrap();
+        idx_file
+            .write_all(&(samples.len() as u64).to_le_bytes())
+            .unwrap();
+        idx_file.write_all(&0u64.to_le_bytes()).unwrap();
+
+        for sample in &samples {
+            idx_file
+                .write_all(&(sample.tokens.len() as u32).to_le_bytes())
+                .unwrap();
+        }
+
+        let reader = BinReader::<u16>::new(&bin_path);
+        let tokens = samples
+            .iter()
+            .flat_map(|sample| sample.tokens.iter().copied())
+            .collect::<Vec<_>>();
+
+        assert_eq!(reader.num_tokens, tokens.len() as u64);
+        assert_eq!(reader.num_units_per_token, 1);
+        assert_eq!(reader.dtype, TokenUnitDType::U16);
+        assert_eq!(reader.get(0, tokens.len() as u64).as_ref(), tokens);
+        assert_eq!(reader.get(3, 2).as_ref(), &[4, 5]);
+        assert_eq!(reader.get(7, 4).as_ref(), &[8, 9, 1, 2]);
+    }
 }

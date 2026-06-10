@@ -238,12 +238,24 @@ impl GopherRepetitionFilter {
     }
 }
 
+/// Filters repeated paragraphs, lines, and n-grams using Gopher-style rules.
+///
+/// Empty text is excluded. Short text below 512 bytes skips n-gram checks after
+/// paragraph and line duplicate checks. Longer text is excluded when duplicate
+/// paragraphs, lines, top n-grams, or repeated n-grams exceed the built-in
+/// fractions.
 pub struct GopherRepetitionFilterStep {
     writer: Arc<dyn Writer + Send + Sync + 'static>,
     filter: GopherRepetitionFilter,
 }
 
 impl GopherRepetitionFilterStep {
+    /// Creates a repetition filter with the built-in Gopher-style thresholds.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the built-in paragraph or line regular expression cannot be
+    /// compiled.
     pub fn new(writer: Arc<dyn Writer + Send + Sync + 'static>) -> Self {
         Self {
             writer,
@@ -265,6 +277,7 @@ impl Step for GopherRepetitionFilterStep {
         Arc::clone(&self.writer)
     }
 
+    /// Applies duplicate paragraph, line, and n-gram thresholds to each item.
     fn process_batch(&self, batch: Vec<Cow<'static, str>>) -> Vec<StepOutcome> {
         batch
             .into_par_iter()
@@ -276,5 +289,51 @@ impl Step for GopherRepetitionFilterStep {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{future::Future, pin::Pin};
+
+    use tokio::sync::mpsc::Receiver;
+
+    use super::*;
+    use crate::processor::file::DataItem;
+
+    struct NoopWriter;
+
+    impl Writer for NoopWriter {
+        fn run(&self, _rx: Receiver<DataItem>) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(async {})
+        }
+    }
+
+    #[test]
+    fn process_batch() {
+        let filter = GopherRepetitionFilterStep::new(Arc::new(NoopWriter));
+        let repeated_lines = "repeat\nrepeat\nrepeat\nrepeat";
+        let outcomes = filter.process_batch(vec![
+            Cow::Borrowed(""),
+            Cow::Borrowed("Short unique text."),
+            Cow::Borrowed(repeated_lines),
+        ]);
+
+        assert_eq!(outcomes.len(), 3);
+
+        match &outcomes[0] {
+            StepOutcome::Exclude(data) => assert_eq!(data.as_ref(), ""),
+            StepOutcome::Keep(_) => panic!("expected Exclude"),
+        }
+
+        match &outcomes[1] {
+            StepOutcome::Keep(data) => assert_eq!(data.as_ref(), "Short unique text."),
+            StepOutcome::Exclude(_) => panic!("expected Keep"),
+        }
+
+        match &outcomes[2] {
+            StepOutcome::Exclude(data) => assert_eq!(data.as_ref(), repeated_lines),
+            StepOutcome::Keep(_) => panic!("expected Exclude"),
+        }
     }
 }

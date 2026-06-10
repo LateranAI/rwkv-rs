@@ -1,17 +1,38 @@
 [package]
 name = "rwkv-nn"
-version = "0.1.0"
-edition = "2024"
-description = "Core RWKV language model layers, custom WKV kernels, and Burn module implementations"
-license = "Apache-2.0"
+authors = ["caizus <18930215187@163.com>"]
+categories = ["science", "algorithms"]
+keywords = ["rwkv", "llm", "inference", "deep-learning", "burn"]
+
+description = "practical and extensible RWKV toolkit in Rust"
+documentation = "https://docs.rs/rwkv"
+repository = "https://github.com/rwkv-rs/rwkv-rs"
+
+rust-version = "1.95"
+autobenches = false
+
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+version.workspace = true
 
 [lib]
 bench = false
 
+[[bench]]
+name = "kernels"
+harness = false
+
+
 [features]
-default = ["fusion", "wgpu"]
+default = []
 trace = ["dep:tracing"]
-fusion = []
+bench-profile = []
+bench-tracy = ["bench-profile", "dep:tracing"]
+autotune = ["burn-cubecl/autotune"]
+autotune-checks = ["autotune", "burn-cubecl/autotune-checks"]
+fusion = ["burn/fusion", "dep:burn-fusion", "burn-cubecl/fusion"]
+cpu = ["burn/cpu"]
 wgpu = ["burn/wgpu"]
 webgpu = ["wgpu", "burn/webgpu"]
 vulkan = ["wgpu", "burn/vulkan"]
@@ -20,62 +41,35 @@ cuda = ["burn/cuda"]
 rocm = ["burn/rocm"]
 
 [dependencies]
+# === Log & Trace ===
+tracing = { workspace = true, features = ["attributes", "std"], optional = true }
+
+# === Exception Handling ===
+thiserror = { workspace = true }
+
 # === Deep Learning Core ===
-burn = { workspace = true, default-features = false, features = ["std", "autodiff", "cubecl", "cpu"] }
-burn-fusion = { workspace = true, default-features = false, features = ["std"] }
+burn = { workspace = true, default-features = false, features = ["std", "autodiff", "cubecl"] }
+burn-fusion = { workspace = true, default-features = false, features = ["std"], optional = true }
 burn-cubecl = { workspace = true, default-features = false, features = ["std"] }
 burn-ir = { workspace = true, default-features = false, features = ["std"] }
-ndarray = { workspace = true }
-ndarray-npy = { workspace = true }
 
-serde = { workspace = true }
-tracing = { workspace = true, optional = true }
+# === Performance ===
 
-itertools = { workspace = true }
+# === Frame ===
+
+# === Data Structures ===
+
+# === File ===
+
+# === Serialization ===
+serde = { workspace = true, features = ["derive", "std"] }
 
 # === Local Dependencies ===
-rwkv-config = { path = "../rwkv-config" }
-rwkv-data = { path = "../rwkv-data" }
+#rwkv-config = { path = "../rwkv-config" }
+#rwkv-data = { path = "../rwkv-data" }
 
 [dev-dependencies]
-criterion = { workspace = true }
+criterion = { workspace = true, features = ["cargo_bench_support"] }
 
-[[bench]]
-name = "wkv7_pretrain_forward"
-path = "benches/kernels/wkv7_pretrain/forward.rs"
-harness = false
-
-[[bench]]
-name = "wkv7_pretrain_backward"
-path = "benches/kernels/wkv7_pretrain/backward.rs"
-harness = false
-
-[[bench]]
-name = "wkv7_statepass_forward"
-path = "benches/kernels/wkv7_statepass/forward.rs"
-harness = false
-
-[[bench]]
-name = "wkv7_statepass_backward"
-path = "benches/kernels/wkv7_statepass/backward.rs"
-harness = false
-
-[[bench]]
-name = "wkv7_statetune_forward"
-path = "benches/kernels/wkv7_statetune/forward.rs"
-harness = false
-
-[[bench]]
-name = "wkv7_statetune_backward"
-path = "benches/kernels/wkv7_statetune/backward.rs"
-harness = false
-
-[[bench]]
-name = "wkv7_infer_forward"
-path = "benches/kernels/wkv7_infer/forward.rs"
-harness = false
-
-[[bench]]
-name = "rapid_sample_forward"
-path = "benches/kernels/rapid_sample/forward.rs"
-harness = false
+[lints]
+workspace = true

@@ -1,3 +1,13 @@
+//! Asynchronous text processing pipeline built from readers, steps, and writers.
+//!
+//! A [`Reader`](crate::processor::file::Reader) emits
+//! [`DataItem::FileStart`](crate::processor::file::DataItem::FileStart)
+//! control messages and text batches, each [`Step`](crate::processor::Step)
+//! keeps or excludes one output for every input, and a
+//! [`Writer`](crate::processor::file::Writer) receives the kept stream.
+//! Excluded items are sent to each step's exclusion writer while `FileStart`
+//! messages are forwarded to both streams.
+
 // 我希望的用户写法
 // processor = Processor::new(
 //   reader = JsonReader::new("读取的jsonl路径"),
@@ -7,8 +17,11 @@
 //   ],
 // );
 // processor.run();
+/// File-backed reader and writer adapters.
 pub mod file;
+/// Pipeline steps that keep state across batches.
 pub mod pool;
+/// Stateless stream filters and formatters.
 pub mod stream;
 
 use std::{
@@ -28,6 +41,7 @@ use crate::processor::file::{DataItem, Reader, Writer};
 
 const CHANNEL_BUFFER_SIZE: usize = 4096;
 
+/// Running counters for a pipeline step.
 pub struct StepStats {
     start_time: Instant,
     total_input_count: u64,
@@ -37,6 +51,7 @@ pub struct StepStats {
 }
 
 impl StepStats {
+    /// Creates an empty counter starting at the current instant.
     pub fn new() -> Self {
         Self {
             start_time: Instant::now(),
@@ -47,6 +62,7 @@ impl StepStats {
         }
     }
 
+    /// Records one input item and an optional kept output length.
     pub fn record(&mut self, input_len: usize, output_len: Option<usize>) {
         self.total_input_count += 1;
 
@@ -59,6 +75,7 @@ impl StepStats {
         }
     }
 
+    /// Formats the current counters for progress display.
     pub fn get_message(&self) -> String {
         let elapsed = self.start_time.elapsed();
 
@@ -68,17 +85,15 @@ impl StepStats {
             self.total_input_count
         };
 
-        let avg_input_len = if self.total_input_count > 0 {
-            self.total_input_length / self.total_input_count
-        } else {
-            0
-        };
+        let avg_input_len = self
+            .total_input_length
+            .checked_div(self.total_input_count)
+            .unwrap_or(0);
 
-        let avg_output_len = if self.total_output_count > 0 {
-            self.total_output_length / self.total_output_count
-        } else {
-            0
-        };
+        let avg_output_len = self
+            .total_output_length
+            .checked_div(self.total_output_count)
+            .unwrap_or(0);
 
         format!(
             "Inputs: {} | Outputs: {} | Rate: {}/s | Avg len: {} -> {}",
@@ -86,6 +101,7 @@ impl StepStats {
         )
     }
 
+    /// Captures the current counters for the final summary.
     pub fn snapshot(&self, step_name: &str, step_index: usize) -> StepStatsSnapshot {
         StepStatsSnapshot {
             step_name: step_name.to_string(),
@@ -106,6 +122,7 @@ impl Default for StepStats {
 }
 
 #[derive(Clone)]
+/// Immutable summary of one step's counters.
 pub struct StepStatsSnapshot {
     step_name: String,
     step_index: usize,
@@ -122,17 +139,15 @@ impl StepStatsSnapshot {
 
         let rate = (self.total_input_count as f64 / elapsed_secs).round() as u64;
 
-        let avg_input_len = if self.total_input_count > 0 {
-            self.total_input_length / self.total_input_count
-        } else {
-            0
-        };
+        let avg_input_len = self
+            .total_input_length
+            .checked_div(self.total_input_count)
+            .unwrap_or(0);
 
-        let avg_output_len = if self.total_output_count > 0 {
-            self.total_output_length / self.total_output_count
-        } else {
-            0
-        };
+        let avg_output_len = self
+            .total_output_length
+            .checked_div(self.total_output_count)
+            .unwrap_or(0);
 
         format!(
             "{} | Inputs: {} | Outputs: {} | Rate: {}/s | Avg len: {} -> {}",
@@ -146,6 +161,11 @@ impl StepStatsSnapshot {
     }
 }
 
+/// Coordinates a reader, an ordered list of processing steps, and a writer.
+///
+/// [`Processor::run`] starts the reader and each step asynchronously. Step
+/// workers process buffered text in batches, forward kept items to the next
+/// stage, and forward excluded items to the step's exclusion writer.
 pub struct Processor<R: Reader, W: Writer> {
     reader: R,
     steps: Vec<Arc<dyn Step>>,
@@ -155,6 +175,7 @@ pub struct Processor<R: Reader, W: Writer> {
 }
 
 impl<R: Reader, W: Writer> Processor<R, W> {
+    /// Creates a processor from a reader, ordered steps, and the final writer.
     pub fn new(reader: R, steps: Vec<Arc<dyn Step>>, writer: W) -> Self {
         Self {
             reader,
@@ -165,6 +186,16 @@ impl<R: Reader, W: Writer> Processor<R, W> {
         }
     }
 
+    /// Runs the whole pipeline until the reader stream is exhausted.
+    ///
+    /// `FileStart` messages delimit output files and are forwarded through both
+    /// the kept and exclusion streams before data for that file. Each step runs
+    /// in its own Tokio task; blocking work should be isolated by the step or
+    /// adapter implementation.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the built-in progress template cannot be parsed.
     pub async fn run(&self) {
         let style = ProgressStyle::with_template("[{elapsed_precise}] {prefix} | {msg}").unwrap();
 
@@ -204,20 +235,32 @@ impl<R: Reader, W: Writer> Processor<R, W> {
     }
 }
 
+/// Result of applying a [`Step`] to a single input item.
 #[derive(Debug)]
-
 pub enum StepOutcome {
+    /// Forward the item to the next pipeline stage.
     Keep(Cow<'static, str>),
+    /// Send the item to the step's exclusion writer.
     Exclude(Cow<'static, str>),
 }
 
+/// A batch processor used by [`Processor`].
+///
+/// `process_batch` must return exactly one [`StepOutcome`] per input item, in
+/// input order. The executor uses this equal-length contract to preserve stream
+/// accounting and to split kept and excluded outputs. Returning a different
+/// length stops forwarding for that worker.
 pub trait Step: Send + Sync + 'static {
+    /// Stable name used in progress output and final summaries.
     fn name(&self) -> &'static str;
 
+    /// Number of input items passed to each `process_batch` call.
     fn batch_size(&self) -> NonZeroUsize;
 
+    /// Writer that receives items returned as [`StepOutcome::Exclude`].
     fn exclusion_writer(&self) -> Arc<dyn Writer + Send + Sync + 'static>;
 
+    /// Processes a batch and returns one keep/exclude decision for each item.
     fn process_batch(&self, batch: Vec<Cow<'static, str>>) -> Vec<StepOutcome>;
 }
 
@@ -396,7 +439,7 @@ impl StepWorker {
 
         let mut exclude_batch: Vec<Cow<'static, str>> = Vec::with_capacity(results.len());
 
-        for (input_len, outcome) in input_lengths.into_iter().zip(results.into_iter()) {
+        for (input_len, outcome) in input_lengths.into_iter().zip(results) {
             match outcome {
                 StepOutcome::Keep(output) => {
                     let output_len = output.len();
@@ -459,5 +502,186 @@ impl StepWorker {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{future::Future, pin::Pin};
+
+    use tokio::{runtime::Builder, sync::mpsc};
+
+    use super::*;
+
+    struct NoopWriter;
+
+    impl Writer for NoopWriter {
+        fn run(&self, _rx: Receiver<DataItem>) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(async {})
+        }
+    }
+
+    struct PrefixStep {
+        writer: Arc<dyn Writer + Send + Sync + 'static>,
+    }
+
+    impl PrefixStep {
+        fn new() -> Self {
+            Self {
+                writer: Arc::new(NoopWriter),
+            }
+        }
+    }
+
+    impl Step for PrefixStep {
+        fn name(&self) -> &'static str {
+            "PrefixStep"
+        }
+
+        fn batch_size(&self) -> NonZeroUsize {
+            NonZeroUsize::new(2).unwrap()
+        }
+
+        fn exclusion_writer(&self) -> Arc<dyn Writer + Send + Sync + 'static> {
+            Arc::clone(&self.writer)
+        }
+
+        fn process_batch(&self, batch: Vec<Cow<'static, str>>) -> Vec<StepOutcome> {
+            batch
+                .into_iter()
+                .map(|data| {
+                    if data.starts_with("drop:") {
+                        StepOutcome::Exclude(data)
+                    } else {
+                        StepOutcome::Keep(data)
+                    }
+                })
+                .collect()
+        }
+    }
+
+    async fn collect(mut rx: Receiver<DataItem>) -> Vec<DataItem> {
+        let mut items = Vec::new();
+
+        while let Some(item) = rx.recv().await {
+            items.push(item);
+        }
+
+        items
+    }
+
+    fn assert_file_start(item: &DataItem, expected: &str) {
+        match item {
+            DataItem::FileStart(path) => assert_eq!(path, expected),
+            DataItem::DataBatch(_) => panic!("expected FileStart"),
+        }
+    }
+
+    fn assert_data_batch(item: &DataItem, expected: &[&str]) {
+        match item {
+            DataItem::DataBatch(batch) => {
+                let actual = batch.iter().map(|data| data.as_ref()).collect::<Vec<_>>();
+
+                assert_eq!(actual, expected);
+            }
+            DataItem::FileStart(_) => panic!("expected DataBatch"),
+        }
+    }
+
+    #[test]
+    fn step_stats_record() {
+        let mut stats = StepStats::new();
+
+        stats.record(10, Some(5));
+        stats.record(20, None);
+        stats.record(30, Some(15));
+
+        assert_eq!(stats.total_input_count, 3);
+        assert_eq!(stats.total_output_count, 2);
+        assert_eq!(stats.total_input_length, 60);
+        assert_eq!(stats.total_output_length, 20);
+
+        let message = stats.get_message();
+
+        assert!(message.contains("Inputs: 3"));
+        assert!(message.contains("Outputs: 2"));
+        assert!(message.contains("Avg len: 20 -> 10"));
+
+        let snapshot = stats.snapshot("example", 7);
+
+        assert_eq!(snapshot.step_name, "example");
+        assert_eq!(snapshot.step_index, 7);
+        assert!(
+            snapshot
+                .summary()
+                .starts_with("example | Inputs: 3 | Outputs: 2")
+        );
+    }
+
+    #[test]
+    fn step_worker_run() {
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+
+        runtime.block_on(async {
+            let (tx_input, rx_input) = mpsc::channel(CHANNEL_BUFFER_SIZE);
+            let (tx_next, rx_next) = mpsc::channel(CHANNEL_BUFFER_SIZE);
+            let (tx_exclusion, rx_exclusion) = mpsc::channel(CHANNEL_BUFFER_SIZE);
+            let stats_collector = Arc::new(Mutex::new(Vec::new()));
+            let worker = StepWorker::new(
+                Arc::new(PrefixStep::new()),
+                ProgressBar::hidden(),
+                2,
+                3,
+                tx_next,
+                tx_exclusion,
+                Arc::clone(&stats_collector),
+            );
+
+            tx_input
+                .send(DataItem::FileStart("first".to_string()))
+                .await
+                .unwrap();
+            tx_input
+                .send(DataItem::DataBatch(vec![
+                    Cow::Borrowed("keep-one"),
+                    Cow::Borrowed("drop:two"),
+                ]))
+                .await
+                .unwrap();
+            tx_input
+                .send(DataItem::FileStart("second".to_string()))
+                .await
+                .unwrap();
+            tx_input
+                .send(DataItem::DataBatch(vec![Cow::Borrowed("keep-three")]))
+                .await
+                .unwrap();
+
+            drop(tx_input);
+
+            worker.run(rx_input).await;
+
+            let next_items = collect(rx_next).await;
+            let exclusion_items = collect(rx_exclusion).await;
+
+            assert_eq!(next_items.len(), 4);
+            assert_file_start(&next_items[0], "first");
+            assert_data_batch(&next_items[1], &["keep-one"]);
+            assert_file_start(&next_items[2], "second");
+            assert_data_batch(&next_items[3], &["keep-three"]);
+
+            assert_eq!(exclusion_items.len(), 3);
+            assert_file_start(&exclusion_items[0], "first");
+            assert_data_batch(&exclusion_items[1], &["drop:two"]);
+            assert_file_start(&exclusion_items[2], "second");
+
+            let guard = stats_collector.lock().await;
+
+            assert_eq!(guard.len(), 1);
+            assert_eq!(guard[0].step_name, "PrefixStep");
+            assert_eq!(guard[0].step_index, 3);
+            assert_eq!(guard[0].total_input_count, 3);
+            assert_eq!(guard[0].total_output_count, 2);
+        });
     }
 }

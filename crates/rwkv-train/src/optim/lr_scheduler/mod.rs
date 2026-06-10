@@ -1,3 +1,5 @@
+//! Learning-rate scheduler implementations for training.
+
 use burn::{
     config::Config,
     lr_scheduler::LrScheduler,
@@ -5,6 +7,7 @@ use burn::{
     tensor::backend::Backend,
 };
 
+/// Configuration for the warmup-stable-decay learning-rate scheduler.
 #[derive(Config, Debug)]
 
 pub struct WsdLrSchedulerConfig {
@@ -15,6 +18,13 @@ pub struct WsdLrSchedulerConfig {
 }
 
 impl WsdLrSchedulerConfig {
+    /// Creates a scheduler from the validated configuration values.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the initial learning rate is outside `(0, 1]`, if the final
+    /// learning rate is outside `[0, lr_init]`, if `num_steps` is zero, or if
+    /// `warmup_steps` is greater than `num_steps`.
     pub fn init(&self) -> WsdLrScheduler {
         assert!(
             self.lr_init > 0. && self.lr_init <= 1.,
@@ -53,6 +63,7 @@ impl WsdLrSchedulerConfig {
     }
 }
 
+/// Warmup-stable-decay learning-rate scheduler.
 #[derive(Clone, Copy, Debug)]
 pub struct WsdLrScheduler {
     lr_init: LearningRate,

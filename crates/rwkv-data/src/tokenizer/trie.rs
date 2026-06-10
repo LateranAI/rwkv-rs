@@ -128,3 +128,37 @@ impl Trie {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Trie;
+
+    fn insert(trie: &mut Trie, token: &[u8], id: u16) {
+        trie.insert(&token.to_vec(), id);
+    }
+
+    fn trie() -> Trie {
+        let mut trie = Trie::new();
+
+        insert(&mut trie, b"a", 1);
+        insert(&mut trie, b"ab", 2);
+        insert(&mut trie, b"abc", 3);
+        insert(&mut trie, b" ", 4);
+
+        trie
+    }
+
+    #[test]
+    fn tokenize() {
+        let trie = trie();
+
+        assert_eq!(trie.search_the_longest(b"abcd"), (3, 3));
+        assert_eq!(trie.search_the_longest(b"ab"), (2, 2));
+        assert_eq!(trie.search_the_longest(b"a "), (1, 1));
+        assert_eq!(trie.search_the_longest(b"x"), (0, 0));
+        assert_eq!(trie.tokenize("abc a", false), vec![3, 4, 1]);
+        assert_eq!(trie.tokenize("abc", true), vec![3, 0]);
+        assert_eq!(trie.tokenize("abcd", false), vec![3]);
+        assert_eq!(trie.tokenize("", true), vec![0]);
+    }
+}
