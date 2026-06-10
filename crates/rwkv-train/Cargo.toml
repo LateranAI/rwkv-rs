@@ -1,42 +1,23 @@
 [package]
 name = "rwkv-train"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "Distributed training CLI orchestrating data pipelines, Burn trainers, and logging tools"
-license = "Apache-2.0"
+license.workspace = true
 
 [features]
-default = ["std", "train"]
-std = ["burn/std", "burn-optim/std"]
-train = [
-    "dep:burn-train",
-    "dep:burn-ndarray",
-    "burn/train",
-    "autodiff",
-    "dataset",
-    "dep:rwkv-nn",
-    "dep:rwkv-data",
-    "dep:rwkv-config",
-    "dep:rwkv-bench",
-    "cubecl",
-]
-tui = ["burn/tui", "burn-train?/tui"]
-metrics = ["burn/metrics", "burn-train?/sys-metrics"]
-dataset = ["burn/dataset"]
-collective = ["burn/collective", "burn-optim/collective", "burn-train?/ddp"]
+tui = ["burn/tui", "burn-train/tui"]
+metrics = ["burn/metrics", "burn-train/sys-metrics"]
+collective = ["burn/collective", "burn-optim/collective", "burn-train/ddp"]
 
-autodiff = ["burn/autodiff"]
-fusion = ["burn/fusion", "rwkv-nn?/fusion", "dep:burn-fusion"]
+fusion = ["burn/fusion", "dep:burn-fusion", "rwkv-nn/fusion"]
 cubecl = ["burn/cubecl", "dep:burn-cubecl"]
-autotune = ["burn/autotune"]
-autotune-checks = ["burn/autotune-checks"]
-
-wgpu = ["cubecl", "burn/wgpu"]
-vulkan = ["wgpu", "burn/vulkan"]
-webgpu = ["wgpu", "burn/webgpu"]
-metal = ["wgpu", "burn/metal"]
-cuda = ["cubecl", "burn/cuda"]
-rocm = ["cubecl", "burn/rocm"]
+wgpu = ["cubecl", "burn/wgpu", "rwkv-nn/wgpu"]
+vulkan = ["wgpu", "burn/vulkan", "rwkv-nn/vulkan"]
+webgpu = ["wgpu", "burn/webgpu", "rwkv-nn/webgpu"]
+metal = ["wgpu", "burn/metal", "rwkv-nn/metal"]
+cuda = ["cubecl", "burn/cuda", "rwkv-nn/cuda"]
+rocm = ["cubecl", "burn/rocm", "rwkv-nn/rocm"]
 cpu = ["burn/cpu"]
 trace = [
     "dep:tracing",
@@ -46,12 +27,12 @@ trace = [
 
 [dependencies]
 # === Deep Learning Core ===
-burn = { workspace = true, default-features = false, features = [] }
-burn-train = { workspace = true, default-features = false, features = [], optional = true }
-burn-optim = { workspace = true, default-features = false, features = [] }
+burn = { workspace = true, default-features = false, features = ["std", "train", "autodiff", "dataset"] }
+burn-train = { workspace = true, default-features = false, features = [] }
+burn-optim = { workspace = true, default-features = false, features = ["std"] }
 burn-fusion = { workspace = true, default-features = false, optional = true }
 burn-cubecl = { workspace = true, default-features = false, optional = true }
-burn-ndarray = { workspace = true, default-features = false, optional = true }
+burn-ndarray = { workspace = true, default-features = false, features = [] }
 burn-store = { workspace = true, default-features = false, features = ["std", "burnpack"] }
 
 # === Serialization ===
@@ -89,7 +70,7 @@ wandb = { workspace = true }
 indicatif = { workspace = true }
 
 # === Local Dependencies ===
-rwkv-nn = { path = "../rwkv-nn", default-features = false, optional = true }
-rwkv-data = { path = "../rwkv-data", optional = true }
-rwkv-config = { path = "../rwkv-config", optional = true }
+rwkv-nn = { path = "../rwkv-nn", default-features = false }
+rwkv-data = { path = "../rwkv-data" }
+rwkv-config = { path = "../rwkv-config" }
 rwkv-bench = { path = "../rwkv-bench", optional = true }

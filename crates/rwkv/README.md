@@ -44,20 +44,20 @@
 
 ## Feature Flag 设计 (`rwkv/Cargo.toml`)
 
-Feature flags 应按用户意图分类，而非实现细节。
+Feature flags 应按用户意图分类，而非实现细节。顶层 facade 只表达模块能力与全局选择，传递依赖由子 crate 自己负责。
 
 ### 1. 后端 (Backend Features)
 
 - **作用**: 决定计算后端。
 - **Features**: `wgpu` (默认), `cuda`, `rocm`, `vulkan`, `metal`, `webgpu`, `cpu` 等。
-- **规则**: `rwkv` 负责将这些 feature 级联到所有需要的 `burn-*` 和 `rwkv-*` 依赖上。
+- **规则**: `rwkv` 只负责将这些 feature 级联到自己的直接依赖；更深层的依赖关系由各子 crate 自己继续向下传播。
 
 ### 2. 核心能力 (Capability Features)
 
 - **作用**: 启用项目的主要功能模块。
 - **Features**:
     - `infer`: (默认启用) 提供推理能力。
-    - `train`: (可选) 提供训练所需的一切。**此 feature 必须同时激活 `burn-train`, `burn-data`, `rwkv-train` 等依赖，并将它们的 API 重导出到 `rwkv::train` 和 `rwkv::data` 模块中。**
+    - `train`: (可选) 启用 `rwkv::train` 模块，对应直接依赖 `rwkv-train`。训练链路需要的 `burn` 能力和传递依赖由 `rwkv-train` 自己负责。
     - `quantize`: (可选) 提供量化能力。
     - `agent`: (可选) 提供 Agent 相关能力。
 
@@ -87,7 +87,7 @@ Feature flags 应按用户意图分类，而非实现细节。
 [dependencies]
 rwkv = "..."
 ```
-*`rwkv` 的默认 features (`["infer", "wgpu", "safetensors"]`) 已为你准备好一切。*
+*`rwkv` 的默认 features (`["nn"]`) 只启用模型模块；推理与训练需按需显式开启。运行时所需的 `std` 能力作为内部前提固定启用。*
 
 **场景2：一个使用 `cpu` 后端进行训练的应用**
 *你的意图：我需要训练，但我没有 GPU，所以用 CPU (`cpu`)。*

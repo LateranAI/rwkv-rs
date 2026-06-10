@@ -1,9 +1,9 @@
 [package]
 name = "rwkv-infer"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "Work-in-progress inference runtime hooking RWKV language models to Tokio backends"
-license = "Apache-2.0"
+license.workspace = true
 
 [dependencies]
 tokio = { workspace = true }
@@ -40,7 +40,7 @@ burn = { workspace = true, default-features = false, features = ["std", "autodif
 tower = { workspace = true }
 
 [features]
-default = ["http"]
+default = []
 http = []
 ipc = ["dep:iceoryx2"]
 trace = ["dep:tracing", "rwkv-bench/trace"]

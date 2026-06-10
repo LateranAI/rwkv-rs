@@ -23,11 +23,9 @@ required-features = ["inferring"]
 default = [
     "training",
     "inferring",
-    "fusion",
     "cuda",
     "ddp",
-    "pth2bpk",
-    "std"
+    "pth2bpk"
 ]
 statetune = []
 statepass = []
@@ -35,21 +33,18 @@ f32 = []
 flex32 = []
 bf16 = []
 f16 = []
-fusion = ["rwkv/fusion"]
-cubecl = ["rwkv/cubecl"]
-autotune = ["rwkv/autotune"]
-metrics = ["rwkv/metrics"]
+metrics = ["rwkv/train-metrics"]
+data = ["rwkv/data"]
 nn = ["rwkv/nn"]
-std = ["rwkv/std"]
-tui = ["rwkv/tui"]
+tui = ["rwkv/train-tui"]
 wgpu = ["rwkv/wgpu"]
 vulkan = ["rwkv/vulkan"]
 cuda = ["rwkv/cuda"]
 rocm = ["rwkv/rocm"]
 metal = ["rwkv/metal"]
-ddp = ["rwkv/collective"]
-pth2bpk = ["rwkv/store", "rwkv/cubecl", "nn", "std"]
-training = ["rwkv/train", "rwkv/cubecl", "metrics", "std"]
+ddp = ["rwkv/train-collective"]
+pth2bpk = ["rwkv/store", "nn"]
+training = ["rwkv/train", "metrics", "nn", "data"]
 trace = ["rwkv/trace", "dep:tracing"]
 ipc = ["rwkv/infer-ipc"]
 inferring = [
@@ -57,10 +52,10 @@ inferring = [
     "dep:axum",
     "dep:clia-tracing-config",
     "rwkv/infer",
+    "rwkv/infer-http",
     "rwkv/store",
-    "cubecl",
     "nn",
-    "std"
+    "data"
 ]
 
 [dependencies]

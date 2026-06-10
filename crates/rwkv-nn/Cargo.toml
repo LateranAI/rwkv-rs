@@ -1,17 +1,18 @@
 [package]
 name = "rwkv-nn"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "Core RWKV language model layers, custom WKV kernels, and Burn module implementations"
-license = "Apache-2.0"
+license.workspace = true
 
 [lib]
 bench = false
 
 [features]
-default = ["fusion", "wgpu"]
+default = []
 trace = ["dep:tracing"]
-fusion = []
+fusion = ["dep:burn-fusion"]
+cpu = []
 wgpu = ["burn/wgpu"]
 webgpu = ["wgpu", "burn/webgpu"]
 vulkan = ["wgpu", "burn/vulkan"]
@@ -22,7 +23,7 @@ rocm = ["burn/rocm"]
 [dependencies]
 # === Deep Learning Core ===
 burn = { workspace = true, default-features = false, features = ["std", "autodiff", "cubecl", "cpu"] }
-burn-fusion = { workspace = true, default-features = false, features = ["std"] }
+burn-fusion = { workspace = true, default-features = false, features = ["std"], optional = true }
 burn-cubecl = { workspace = true, default-features = false, features = ["std"] }
 burn-ir = { workspace = true, default-features = false, features = ["std"] }
 ndarray = { workspace = true }

@@ -193,7 +193,7 @@ cargo bench -p rwkv-lm --bench rwkv-lm-infer-bench --features cuda -- \
 WGPU example:
 
 ```bash
-cargo bench -p rwkv-lm --bench rwkv-lm-infer-bench --no-default-features --features inferring,wgpu,std,nn,cubecl -- \
+cargo bench -p rwkv-lm --bench rwkv-lm-infer-bench --no-default-features --features inferring,wgpu,nn -- \
   --config-dir config \
   --infer-cfg rwkv-7.2b-g1e
 ```

@@ -1406,7 +1406,6 @@ dependencies = [
  "cubecl",
  "cubek",
  "derive-new 0.7.0",
- "half",
  "serde",
 ]
 
