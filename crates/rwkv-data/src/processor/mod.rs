@@ -85,17 +85,15 @@ impl StepStats {
             self.total_input_count
         };
 
-        let avg_input_len = if self.total_input_count > 0 {
-            self.total_input_length / self.total_input_count
-        } else {
-            0
-        };
+        let avg_input_len = self
+            .total_input_length
+            .checked_div(self.total_input_count)
+            .unwrap_or(0);
 
-        let avg_output_len = if self.total_output_count > 0 {
-            self.total_output_length / self.total_output_count
-        } else {
-            0
-        };
+        let avg_output_len = self
+            .total_output_length
+            .checked_div(self.total_output_count)
+            .unwrap_or(0);
 
         format!(
             "Inputs: {} | Outputs: {} | Rate: {}/s | Avg len: {} -> {}",
@@ -141,17 +139,15 @@ impl StepStatsSnapshot {
 
         let rate = (self.total_input_count as f64 / elapsed_secs).round() as u64;
 
-        let avg_input_len = if self.total_input_count > 0 {
-            self.total_input_length / self.total_input_count
-        } else {
-            0
-        };
+        let avg_input_len = self
+            .total_input_length
+            .checked_div(self.total_input_count)
+            .unwrap_or(0);
 
-        let avg_output_len = if self.total_output_count > 0 {
-            self.total_output_length / self.total_output_count
-        } else {
-            0
-        };
+        let avg_output_len = self
+            .total_output_length
+            .checked_div(self.total_output_count)
+            .unwrap_or(0);
 
         format!(
             "{} | Inputs: {} | Outputs: {} | Rate: {}/s | Avg len: {} -> {}",
@@ -443,7 +439,7 @@ impl StepWorker {
 
         let mut exclude_batch: Vec<Cow<'static, str>> = Vec::with_capacity(results.len());
 
-        for (input_len, outcome) in input_lengths.into_iter().zip(results.into_iter()) {
+        for (input_len, outcome) in input_lengths.into_iter().zip(results) {
             match outcome {
                 StepOutcome::Keep(output) => {
                     let output_len = output.len();

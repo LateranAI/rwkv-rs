@@ -1,6 +1,8 @@
 //! Progress-bar based metric renderer for Burn training loops.
 
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
+#[cfg(feature = "trace")]
+use std::time::Instant;
 
 use burn::train::{
     metric::{MetricDefinition, MetricId},
@@ -37,6 +39,7 @@ pub struct BarMetricsRenderer {
     metric_id_learning_rate: MetricId,
     metric_id_iteration_speed: MetricId,
     tokens_per_step: f64,
+    #[cfg(feature = "trace")]
     last_render_at: Option<Instant>,
 }
 
@@ -76,6 +79,7 @@ impl BarMetricsRenderer {
             tokens_per_step: (TRAIN_CFG.get().unwrap().context_length
                 * TRAIN_CFG.get().unwrap().batch_size_per_device)
                 as f64,
+            #[cfg(feature = "trace")]
             last_render_at: None,
         }
     }

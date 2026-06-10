@@ -244,7 +244,7 @@ impl Tokenizer {
     fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
         let hex = hex.replace("\\x", "");
 
-        if hex.len() % 2 != 0 {
+        if !hex.len().is_multiple_of(2) {
             return None;
         }
 

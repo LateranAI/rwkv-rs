@@ -229,7 +229,7 @@ impl TextNormalizer {
         }
 
         // Sort and merge overlapping spans
-        spans.sort_by(|a, b| a.0.cmp(&b.0));
+        spans.sort_by_key(|span| span.0);
 
         let mut merged: Vec<(usize, usize)> = Vec::new();
 

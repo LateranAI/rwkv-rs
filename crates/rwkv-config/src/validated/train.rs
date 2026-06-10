@@ -177,7 +177,10 @@ impl FinalTrainConfigBuilder {
         }
         assert!(
             self.get_paragraph_length().unwrap() <= self.get_context_length().unwrap()
-                && self.get_context_length().unwrap() % self.get_paragraph_length().unwrap() == 0
+                && self
+                    .get_context_length()
+                    .unwrap()
+                    .is_multiple_of(self.get_paragraph_length().unwrap())
         );
     }
 }

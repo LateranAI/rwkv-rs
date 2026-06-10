@@ -146,13 +146,13 @@ mod tests {
 
         let mut first_file = File::create(&first_path).unwrap();
 
-        writeln!(first_file, "{}", r#"{"text":"alpha"}"#).unwrap();
+        writeln!(first_file, "{{\"text\":\"alpha\"}}").unwrap();
         writeln!(first_file).unwrap();
-        writeln!(first_file, "{}", r#"{"text":"beta"}"#).unwrap();
+        writeln!(first_file, "{{\"text\":\"beta\"}}").unwrap();
 
         let mut second_file = File::create(&second_path).unwrap();
 
-        writeln!(second_file, "{}", r#"{"text":"gamma"}"#).unwrap();
+        writeln!(second_file, "{{\"text\":\"gamma\"}}").unwrap();
 
         let reader = JsonReader::new(vec![first_path, second_path], |row: Row| {
             Cow::Owned(row.text.to_uppercase())
@@ -206,7 +206,7 @@ mod tests {
 
         let mut input_file = File::create(&input_path).unwrap();
 
-        writeln!(input_file, "{}", r#"{"text":"alpha"}"#).unwrap();
+        writeln!(input_file, "{{\"text\":\"alpha\"}}").unwrap();
 
         let reader = JsonReader::new(vec![input_path], |row: Row| Cow::Owned(row.text));
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();

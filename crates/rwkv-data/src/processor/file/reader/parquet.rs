@@ -93,11 +93,11 @@ where
 
                     let reader = SerializedFileReader::new(file).unwrap();
 
-                    let mut iter = reader.get_row_iter(None).unwrap();
+                    let iter = reader.get_row_iter(None).unwrap();
 
                     let mut batch: Vec<Cow<'static, str>> = Vec::with_capacity(BATCH_SIZE);
 
-                    while let Some(row) = iter.next() {
+                    for row in iter {
                         let row = row.unwrap();
 
                         let parsed = T::from_row(&row);

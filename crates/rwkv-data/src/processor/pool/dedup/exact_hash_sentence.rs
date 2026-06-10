@@ -84,7 +84,7 @@ fn compute_sentence_chunks(text: &str) -> Vec<SentenceChunk> {
         }
     }
 
-    protected_spans.sort_by(|a, b| a.0.cmp(&b.0));
+    protected_spans.sort_by_key(|span| span.0);
 
     let mut merged: Vec<(usize, usize)> = Vec::new();
 

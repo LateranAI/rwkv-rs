@@ -197,7 +197,7 @@ fn validate_time_record(record: &TimeRecord) -> Result<()> {
             record.repeat
         );
     }
-    if record.samples_ns.iter().any(|sample| *sample == 0) {
+    if record.samples_ns.contains(&0) {
         bail!("samples_ns entries must be positive");
     }
     let average = record.samples_ns.iter().sum::<u64>() as f64 / record.samples_ns.len() as f64;

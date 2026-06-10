@@ -70,7 +70,7 @@ pub(crate) fn forward(c: &mut Criterion) {
     group.finish();
 }
 
-fn make_inputs<B: Backend>(
+fn make_inputs<B>(
     batch_size: usize,
     context_len: usize,
     embedded_dim: usize,

@@ -4,7 +4,7 @@ mod forward;
 pub mod io;
 mod kernel;
 
-use burn::tensor::{Tensor, TensorPrimitive, ops::FloatTensor};
+use burn::tensor::{Tensor, TensorPrimitive};
 use burn_cubecl::{
     CubeBackend,
     CubeElement,
@@ -34,11 +34,6 @@ pub trait Mix6Backend: burn::tensor::backend::Backend {
 pub trait AutodiffBackend: Mix6Backend + burn::tensor::backend::AutodiffBackend {}
 
 impl<B> AutodiffBackend for B where B: Mix6Backend + burn::tensor::backend::AutodiffBackend {}
-
-#[doc(hidden)]
-pub trait Mix6StackedBackend: Mix6Backend {
-    fn fused_mix6_stacked(inputs: Mix6ForwardPrimitiveInputs<Self>) -> FloatTensor<Self>;
-}
 
 impl<R, F, I, BT> Mix6Backend for CubeBackend<R, F, I, BT>
 where
@@ -113,14 +108,6 @@ pub fn mix6_custom<B: Mix6Backend>(inputs: Mix6ForwardInputs<B>) -> Mix6ForwardO
     mix6_reference(inputs)
 }
 
-#[doc(hidden)]
-pub fn mix6_stacked_custom<B: Mix6StackedBackend>(inputs: Mix6ForwardInputs<B>) -> Tensor<B, 4> {
-    inputs.check().unwrap();
-    Tensor::from_primitive(TensorPrimitive::Float(B::fused_mix6_stacked(
-        inputs.to_primitive(),
-    )))
-}
-
 /// Computes RWKV7 pretrain mix6 with regular Burn tensor operations.
 ///
 /// This is the semantic reference for correctness and gradient tests. Burn fusion may simplify
@@ -191,4 +178,218 @@ pub fn mix6<B: Mix6Backend>(
         learning_rate_scale,
         gate_scale,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use burn::tensor::{Distribution, Tensor};
+
+    use crate::{
+        kernels::train::time_mixer::mix6::{
+            Mix6Backend,
+            io::{Mix6ForwardInputs, Mix6ForwardOutput},
+            mix6_custom,
+            mix6_reference,
+        },
+        test_utils::{
+            backend::{TestAutodiffBackend, TestAutodiffDevice, TestBackend, TestDevice},
+            numeric::{NumericTolerance, assert_tensor_close},
+        },
+    };
+
+    const TOLERANCE: NumericTolerance = NumericTolerance::new(1.0e-5, 1.0e-5, 0.999999);
+
+    #[test]
+    fn forward() {
+        let device: TestDevice = Default::default();
+        let inputs = Mix6ForwardInputs {
+            embedded_context: Tensor::<TestBackend, 3>::random(
+                [2, 4, 16],
+                Distribution::Default,
+                &device,
+            ),
+            receptance_scale: Tensor::random([1, 1, 16], Distribution::Default, &device),
+            weight_decay_scale: Tensor::random([1, 1, 16], Distribution::Default, &device),
+            key_scale: Tensor::random([1, 1, 16], Distribution::Default, &device),
+            value_scale: Tensor::random([1, 1, 16], Distribution::Default, &device),
+            learning_rate_scale: Tensor::random([1, 1, 16], Distribution::Default, &device),
+            gate_scale: Tensor::random([1, 1, 16], Distribution::Default, &device),
+        };
+
+        let reference = mix6_reference(inputs.clone());
+        let custom = mix6_custom(inputs);
+
+        assert_mix6_output_close("forward", custom, reference);
+    }
+
+    #[test]
+    fn backward() {
+        let device: TestAutodiffDevice = Default::default();
+        let embedded_context =
+            Tensor::<TestAutodiffBackend, 3>::random([2, 4, 16], Distribution::Default, &device)
+                .require_grad();
+        let receptance_scale =
+            Tensor::<TestAutodiffBackend, 3>::random([1, 1, 16], Distribution::Default, &device)
+                .require_grad();
+        let weight_decay_scale =
+            Tensor::<TestAutodiffBackend, 3>::random([1, 1, 16], Distribution::Default, &device)
+                .require_grad();
+        let key_scale =
+            Tensor::<TestAutodiffBackend, 3>::random([1, 1, 16], Distribution::Default, &device)
+                .require_grad();
+        let value_scale =
+            Tensor::<TestAutodiffBackend, 3>::random([1, 1, 16], Distribution::Default, &device)
+                .require_grad();
+        let learning_rate_scale =
+            Tensor::<TestAutodiffBackend, 3>::random([1, 1, 16], Distribution::Default, &device)
+                .require_grad();
+        let gate_scale =
+            Tensor::<TestAutodiffBackend, 3>::random([1, 1, 16], Distribution::Default, &device)
+                .require_grad();
+
+        let reference = mix6_loss(mix6_reference(Mix6ForwardInputs {
+            embedded_context: embedded_context.clone(),
+            receptance_scale: receptance_scale.clone(),
+            weight_decay_scale: weight_decay_scale.clone(),
+            key_scale: key_scale.clone(),
+            value_scale: value_scale.clone(),
+            learning_rate_scale: learning_rate_scale.clone(),
+            gate_scale: gate_scale.clone(),
+        }));
+        let mut gradients = reference.backward();
+        let embedded_context_grad_ref = embedded_context.grad_remove(&mut gradients).unwrap();
+        let receptance_scale_grad_ref = receptance_scale.grad_remove(&mut gradients).unwrap();
+        let weight_decay_scale_grad_ref = weight_decay_scale.grad_remove(&mut gradients).unwrap();
+        let key_scale_grad_ref = key_scale.grad_remove(&mut gradients).unwrap();
+        let value_scale_grad_ref = value_scale.grad_remove(&mut gradients).unwrap();
+        let learning_rate_scale_grad_ref = learning_rate_scale.grad_remove(&mut gradients).unwrap();
+        let gate_scale_grad_ref = gate_scale.grad_remove(&mut gradients).unwrap();
+
+        let embedded_context_custom = embedded_context.detach().require_grad();
+        let receptance_scale_custom = receptance_scale.detach().require_grad();
+        let weight_decay_scale_custom = weight_decay_scale.detach().require_grad();
+        let key_scale_custom = key_scale.detach().require_grad();
+        let value_scale_custom = value_scale.detach().require_grad();
+        let learning_rate_scale_custom = learning_rate_scale.detach().require_grad();
+        let gate_scale_custom = gate_scale.detach().require_grad();
+        let custom = mix6_loss(mix6_custom(Mix6ForwardInputs {
+            embedded_context: embedded_context_custom.clone(),
+            receptance_scale: receptance_scale_custom.clone(),
+            weight_decay_scale: weight_decay_scale_custom.clone(),
+            key_scale: key_scale_custom.clone(),
+            value_scale: value_scale_custom.clone(),
+            learning_rate_scale: learning_rate_scale_custom.clone(),
+            gate_scale: gate_scale_custom.clone(),
+        }));
+        let mut gradients = custom.backward();
+        let embedded_context_grad_custom =
+            embedded_context_custom.grad_remove(&mut gradients).unwrap();
+        let receptance_scale_grad_custom =
+            receptance_scale_custom.grad_remove(&mut gradients).unwrap();
+        let weight_decay_scale_grad_custom = weight_decay_scale_custom
+            .grad_remove(&mut gradients)
+            .unwrap();
+        let key_scale_grad_custom = key_scale_custom.grad_remove(&mut gradients).unwrap();
+        let value_scale_grad_custom = value_scale_custom.grad_remove(&mut gradients).unwrap();
+        let learning_rate_scale_grad_custom = learning_rate_scale_custom
+            .grad_remove(&mut gradients)
+            .unwrap();
+        let gate_scale_grad_custom = gate_scale_custom.grad_remove(&mut gradients).unwrap();
+
+        assert_tensor_close(
+            "kernels/train/time_mixer/mix6/backward/embedded_context",
+            embedded_context_grad_custom,
+            embedded_context_grad_ref,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            "kernels/train/time_mixer/mix6/backward/receptance_scale",
+            receptance_scale_grad_custom,
+            receptance_scale_grad_ref,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            "kernels/train/time_mixer/mix6/backward/weight_decay_scale",
+            weight_decay_scale_grad_custom,
+            weight_decay_scale_grad_ref,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            "kernels/train/time_mixer/mix6/backward/key_scale",
+            key_scale_grad_custom,
+            key_scale_grad_ref,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            "kernels/train/time_mixer/mix6/backward/value_scale",
+            value_scale_grad_custom,
+            value_scale_grad_ref,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            "kernels/train/time_mixer/mix6/backward/learning_rate_scale",
+            learning_rate_scale_grad_custom,
+            learning_rate_scale_grad_ref,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            "kernels/train/time_mixer/mix6/backward/gate_scale",
+            gate_scale_grad_custom,
+            gate_scale_grad_ref,
+            TOLERANCE,
+        );
+    }
+
+    fn mix6_loss<B: Mix6Backend>(output: Mix6ForwardOutput<B>) -> Tensor<B, 1> {
+        (output.receptance_input * 0.11
+            + output.weight_decay_input * -0.23
+            + output.key_input * 0.37
+            + output.value_input * -0.41
+            + output.learning_rate_input * 0.53
+            + output.gate_input * -0.67)
+            .sum()
+    }
+
+    fn assert_mix6_output_close<B: Mix6Backend>(
+        label: &str,
+        custom: Mix6ForwardOutput<B>,
+        reference: Mix6ForwardOutput<B>,
+    ) {
+        assert_tensor_close(
+            &format!("kernels/train/time_mixer/mix6/{label}/receptance"),
+            custom.receptance_input,
+            reference.receptance_input,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            &format!("kernels/train/time_mixer/mix6/{label}/weight_decay"),
+            custom.weight_decay_input,
+            reference.weight_decay_input,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            &format!("kernels/train/time_mixer/mix6/{label}/key"),
+            custom.key_input,
+            reference.key_input,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            &format!("kernels/train/time_mixer/mix6/{label}/value"),
+            custom.value_input,
+            reference.value_input,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            &format!("kernels/train/time_mixer/mix6/{label}/learning_rate"),
+            custom.learning_rate_input,
+            reference.learning_rate_input,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            &format!("kernels/train/time_mixer/mix6/{label}/gate"),
+            custom.gate_input,
+            reference.gate_input,
+            TOLERANCE,
+        );
+    }
 }

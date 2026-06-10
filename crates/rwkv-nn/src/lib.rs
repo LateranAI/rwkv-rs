@@ -1,6 +1,14 @@
 #![warn(missing_docs)]
 #![warn(rustdoc::broken_intra_doc_links)]
 #![warn(rustdoc::invalid_html_tags)]
+#![allow(
+    clippy::assign_op_pattern,
+    clippy::extra_unused_type_parameters,
+    clippy::manual_is_multiple_of,
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    clippy::unnecessary_cast
+)]
 
 //! Neural-network layers, modules, fused kernels, and tensor helpers for RWKV models.
 

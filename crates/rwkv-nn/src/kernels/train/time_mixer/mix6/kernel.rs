@@ -57,47 +57,6 @@ pub fn mix6_forward_kernel<F: Float, N: Size>(
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub struct Mix6StackedForwardOutput<F: Float, N: Size> {
-    pub output: LinearView<Vector<F, N>, ReadWrite>,
-}
-
-#[cube(launch_unchecked, address_type = "dynamic")]
-pub fn mix6_stacked_forward_kernel<F: Float, N: Size>(
-    inputs: &Mix6ForwardInputs<F, N>,
-    output: &mut Mix6StackedForwardOutput<F, N>,
-    context_len: usize,
-    branch_stride: usize,
-) {
-    if ABSOLUTE_POS >= branch_stride {
-        terminate!();
-    }
-
-    let embedded_vecs = inputs.receptance_scale.shape();
-    let time_index = (ABSOLUTE_POS / embedded_vecs) % context_len;
-    let scale_index = ABSOLUTE_POS % embedded_vecs;
-    let current = inputs.embedded_context[ABSOLUTE_POS];
-    let previous = if time_index == 0 {
-        Vector::new(F::new(0.0))
-    } else {
-        inputs.embedded_context[ABSOLUTE_POS - embedded_vecs]
-    };
-    let token_shifted_diff = previous - current;
-
-    output.output[ABSOLUTE_POS] =
-        current + token_shifted_diff * inputs.receptance_scale[scale_index];
-    output.output[branch_stride + ABSOLUTE_POS] =
-        current + token_shifted_diff * inputs.weight_decay_scale[scale_index];
-    output.output[branch_stride * 2 + ABSOLUTE_POS] =
-        current + token_shifted_diff * inputs.key_scale[scale_index];
-    output.output[branch_stride * 3 + ABSOLUTE_POS] =
-        current + token_shifted_diff * inputs.value_scale[scale_index];
-    output.output[branch_stride * 4 + ABSOLUTE_POS] =
-        current + token_shifted_diff * inputs.learning_rate_scale[scale_index];
-    output.output[branch_stride * 5 + ABSOLUTE_POS] =
-        current + token_shifted_diff * inputs.gate_scale[scale_index];
-}
-
-#[derive(CubeType, CubeLaunch)]
 pub struct Mix6BackwardInputs<F: Float, N: Size> {
     pub output_grad: LinearView<Vector<F, N>>,
     pub embedded_context: LinearView<Vector<F, N>>,
@@ -118,6 +77,87 @@ pub struct Mix6BackwardOutputs<F: Float, N: Size> {
     pub partial_value_scale_grad: LinearView<Vector<F, N>, ReadWrite>,
     pub partial_learning_rate_scale_grad: LinearView<Vector<F, N>, ReadWrite>,
     pub partial_gate_scale_grad: LinearView<Vector<F, N>, ReadWrite>,
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub struct Mix6BranchBackwardInputs<F: Float, N: Size> {
+    pub output_grad: LinearView<Vector<F, N>>,
+    pub embedded_context: LinearView<Vector<F, N>>,
+    pub scale: LinearView<Vector<F, N>>,
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub struct Mix6BranchBackwardOutputs<F: Float, N: Size> {
+    pub embedded_context_grad: LinearView<Vector<F, N>, ReadWrite>,
+    pub partial_scale_grad: LinearView<Vector<F, N>, ReadWrite>,
+}
+
+#[cube(launch_unchecked, address_type = "dynamic")]
+pub fn mix6_branch_backward_partial_kernel<F: Float, N: Size>(
+    inputs: &Mix6BranchBackwardInputs<F, N>,
+    outputs: &mut Mix6BranchBackwardOutputs<F, N>,
+    channel_vecs: usize,
+    bt_len: usize,
+    context_len: usize,
+    bt_tile: usize,
+) {
+    let channel_vec_index = ABSOLUTE_POS_X as usize;
+    if channel_vec_index >= channel_vecs {
+        terminate!();
+    }
+
+    let bt_tile_index = CUBE_POS_Y as usize;
+    let start_bt = bt_tile_index * bt_tile;
+    let partial_index = bt_tile_index * channel_vecs + channel_vec_index;
+
+    if start_bt >= bt_len {
+        outputs.partial_scale_grad[partial_index] = Vector::new(F::new(0.0));
+        terminate!();
+    }
+
+    let tentative_end = start_bt + bt_tile;
+    let end_bt = if tentative_end < bt_len {
+        tentative_end
+    } else {
+        bt_len
+    };
+    let one = Vector::new(F::new(1.0));
+    let zero = Vector::new(F::new(0.0));
+    let scale = inputs.scale[channel_vec_index];
+    let one_minus_scale = one - scale;
+    let mut scale_acc = zero;
+    let mut previous_context = zero;
+    let mut has_previous_context = false;
+    let bt_index = RuntimeCell::<usize>::new(start_bt);
+
+    while bt_index.read() < end_bt {
+        let current_bt = bt_index.read();
+        let time_index = current_bt % context_len;
+        let tensor_index = current_bt * channel_vecs + channel_vec_index;
+        let current_context = inputs.embedded_context[tensor_index];
+        let previous = if time_index == 0 {
+            zero
+        } else if has_previous_context {
+            previous_context
+        } else {
+            inputs.embedded_context[tensor_index - channel_vecs]
+        };
+        let output_grad = inputs.output_grad[tensor_index];
+        let mut embedded_context_grad = output_grad * one_minus_scale;
+
+        if time_index + 1 < context_len {
+            embedded_context_grad =
+                embedded_context_grad + inputs.output_grad[tensor_index + channel_vecs] * scale;
+        }
+        outputs.embedded_context_grad[tensor_index] = embedded_context_grad;
+        scale_acc = scale_acc + output_grad * (previous - current_context);
+
+        previous_context = current_context;
+        has_previous_context = time_index + 1 < context_len;
+        bt_index.store(current_bt + 1);
+    }
+
+    outputs.partial_scale_grad[partial_index] = scale_acc;
 }
 
 #[cube(launch_unchecked, address_type = "dynamic")]
@@ -253,6 +293,40 @@ pub struct Mix6BackwardFinalizeOutputs<F: Float, N: Size> {
     pub value_scale_grad: LinearView<Vector<F, N>, ReadWrite>,
     pub learning_rate_scale_grad: LinearView<Vector<F, N>, ReadWrite>,
     pub gate_scale_grad: LinearView<Vector<F, N>, ReadWrite>,
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub struct Mix6BranchBackwardFinalizeInputs<F: Float, N: Size> {
+    pub partial_scale_grad: LinearView<Vector<F, N>>,
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub struct Mix6BranchBackwardFinalizeOutputs<F: Float, N: Size> {
+    pub scale_grad: LinearView<Vector<F, N>, ReadWrite>,
+}
+
+#[cube(launch_unchecked, address_type = "dynamic")]
+pub fn mix6_branch_backward_finalize_kernel<F: Float, N: Size>(
+    inputs: &Mix6BranchBackwardFinalizeInputs<F, N>,
+    outputs: &mut Mix6BranchBackwardFinalizeOutputs<F, N>,
+    channel_vecs: usize,
+    num_bt_tiles: usize,
+) {
+    let channel_vec_index = ABSOLUTE_POS as usize;
+    if channel_vec_index >= channel_vecs {
+        terminate!();
+    }
+
+    let tile_index = RuntimeCell::<usize>::new(0);
+    let mut scale_acc = Vector::new(F::new(0.0));
+
+    while tile_index.read() < num_bt_tiles {
+        let partial_index = tile_index.read() * channel_vecs + channel_vec_index;
+        scale_acc = scale_acc + inputs.partial_scale_grad[partial_index];
+        tile_index.store(tile_index.read() + 1);
+    }
+
+    outputs.scale_grad[channel_vec_index] = scale_acc;
 }
 
 #[cube(launch_unchecked, address_type = "dynamic")]

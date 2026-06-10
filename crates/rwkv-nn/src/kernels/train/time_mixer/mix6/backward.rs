@@ -74,14 +74,7 @@ mod cube_impl {
             grads::Gradients,
             ops::{Backward, Ops, OpsKind},
         },
-        tensor::{
-            Shape,
-            Slice,
-            Tensor,
-            TensorMetadata,
-            TensorPrimitive,
-            ops::{FloatTensor, FloatTensorOps},
-        },
+        tensor::{Shape, Tensor, TensorMetadata, TensorPrimitive, ops::FloatTensor},
     };
     use burn_cubecl::{
         CubeBackend,
@@ -93,7 +86,6 @@ mod cube_impl {
         cubecl::{
             CubeCount,
             CubeDim,
-            calculate_cube_count_elemwise,
             prelude::*,
             tensor_vector_size_parallel,
             tune::{
@@ -117,18 +109,15 @@ mod cube_impl {
         layout::{CubeHardwareFingerprint, assert_linear_readable},
         time_mixer::mix6::{
             Mix6Backend,
-            Mix6StackedBackend,
+            forward,
             io::{Mix6ForwardInputs, Mix6ForwardPrimitiveInputs, Mix6ForwardPrimitiveOutput},
             kernel::{
-                Mix6BackwardFinalizeInputsLaunch,
-                Mix6BackwardFinalizeOutputsLaunch,
-                Mix6BackwardInputsLaunch,
-                Mix6BackwardOutputsLaunch,
-                Mix6ForwardInputsLaunch,
-                Mix6StackedForwardOutputLaunch,
-                mix6_backward_finalize_kernel,
-                mix6_backward_partial_kernel,
-                mix6_stacked_forward_kernel,
+                Mix6BranchBackwardFinalizeInputsLaunch,
+                Mix6BranchBackwardFinalizeOutputsLaunch,
+                Mix6BranchBackwardInputsLaunch,
+                Mix6BranchBackwardOutputsLaunch,
+                mix6_branch_backward_finalize_kernel,
+                mix6_branch_backward_partial_kernel,
             },
             mix6_reference,
         },
@@ -145,7 +134,6 @@ mod cube_impl {
         fn fused_mix6(
             inputs: Mix6ForwardPrimitiveInputs<Self>,
         ) -> Mix6ForwardPrimitiveOutput<Self> {
-            let [batch_size, context_len, embedded_dim] = inputs.embedded_context.shape().dims();
             if inputs.embedded_context.shape().num_elements() == 0 {
                 let Mix6ForwardPrimitiveInputs {
                     embedded_context,
@@ -169,200 +157,114 @@ mod cube_impl {
                 .to_primitive();
             }
 
-            let stacked_output = fused_mix6_stacked_autodiff::<R, F, I, BT, C>(inputs);
-            let shape = [batch_size, context_len, embedded_dim];
+            let Mix6ForwardPrimitiveInputs {
+                embedded_context,
+                receptance_scale,
+                weight_decay_scale,
+                key_scale,
+                value_scale,
+                learning_rate_scale,
+                gate_scale,
+            } = inputs;
+
+            assert_linear_readable("embedded_context", &embedded_context.primitive);
+            assert_linear_readable("receptance_scale", &receptance_scale.primitive);
+            assert_linear_readable("weight_decay_scale", &weight_decay_scale.primitive);
+            assert_linear_readable("key_scale", &key_scale.primitive);
+            assert_linear_readable("value_scale", &value_scale.primitive);
+            assert_linear_readable("learning_rate_scale", &learning_rate_scale.primitive);
+            assert_linear_readable("gate_scale", &gate_scale.primitive);
+
+            let embedded_context_primitive = embedded_context.primitive.clone();
+            let receptance_scale_primitive = receptance_scale.primitive.clone();
+            let weight_decay_scale_primitive = weight_decay_scale.primitive.clone();
+            let key_scale_primitive = key_scale.primitive.clone();
+            let value_scale_primitive = value_scale.primitive.clone();
+            let learning_rate_scale_primitive = learning_rate_scale.primitive.clone();
+            let gate_scale_primitive = gate_scale.primitive.clone();
+
+            let output = forward::fused_mix6::<R, F, I, BT>(Mix6ForwardPrimitiveInputs {
+                embedded_context: embedded_context_primitive.clone(),
+                receptance_scale: receptance_scale_primitive.clone(),
+                weight_decay_scale: weight_decay_scale_primitive.clone(),
+                key_scale: key_scale_primitive.clone(),
+                value_scale: value_scale_primitive.clone(),
+                learning_rate_scale: learning_rate_scale_primitive.clone(),
+                gate_scale: gate_scale_primitive.clone(),
+            });
 
             Mix6ForwardPrimitiveOutput {
-                receptance_input: slice_branch::<R, F, I, BT, C>(stacked_output.clone(), 0, shape),
-                weight_decay_input: slice_branch::<R, F, I, BT, C>(
-                    stacked_output.clone(),
-                    1,
-                    shape,
+                receptance_input: finish_branch::<R, F, I, BT, C>(
+                    output.receptance_input,
+                    &embedded_context,
+                    &receptance_scale,
+                    Mix6BranchBackwardState {
+                        embedded_context: embedded_context_primitive.clone(),
+                        scale: receptance_scale_primitive,
+                    },
                 ),
-                key_input: slice_branch::<R, F, I, BT, C>(stacked_output.clone(), 2, shape),
-                value_input: slice_branch::<R, F, I, BT, C>(stacked_output.clone(), 3, shape),
-                learning_rate_input: slice_branch::<R, F, I, BT, C>(
-                    stacked_output.clone(),
-                    4,
-                    shape,
+                weight_decay_input: finish_branch::<R, F, I, BT, C>(
+                    output.weight_decay_input,
+                    &embedded_context,
+                    &weight_decay_scale,
+                    Mix6BranchBackwardState {
+                        embedded_context: embedded_context_primitive.clone(),
+                        scale: weight_decay_scale_primitive,
+                    },
                 ),
-                gate_input: slice_branch::<R, F, I, BT, C>(stacked_output, 5, shape),
+                key_input: finish_branch::<R, F, I, BT, C>(
+                    output.key_input,
+                    &embedded_context,
+                    &key_scale,
+                    Mix6BranchBackwardState {
+                        embedded_context: embedded_context_primitive.clone(),
+                        scale: key_scale_primitive,
+                    },
+                ),
+                value_input: finish_branch::<R, F, I, BT, C>(
+                    output.value_input,
+                    &embedded_context,
+                    &value_scale,
+                    Mix6BranchBackwardState {
+                        embedded_context: embedded_context_primitive.clone(),
+                        scale: value_scale_primitive,
+                    },
+                ),
+                learning_rate_input: finish_branch::<R, F, I, BT, C>(
+                    output.learning_rate_input,
+                    &embedded_context,
+                    &learning_rate_scale,
+                    Mix6BranchBackwardState {
+                        embedded_context: embedded_context_primitive.clone(),
+                        scale: learning_rate_scale_primitive,
+                    },
+                ),
+                gate_input: finish_branch::<R, F, I, BT, C>(
+                    output.gate_input,
+                    &embedded_context,
+                    &gate_scale,
+                    Mix6BranchBackwardState {
+                        embedded_context: embedded_context_primitive,
+                        scale: gate_scale_primitive,
+                    },
+                ),
             }
-        }
-    }
-
-    impl<R, F, I, BT, C> Mix6StackedBackend for Autodiff<CubeBackend<R, F, I, BT>, C>
-    where
-        R: CubeRuntime,
-        F: FloatElement + CubeElement,
-        I: IntElement,
-        BT: BoolElement,
-        C: CheckpointStrategy,
-    {
-        fn fused_mix6_stacked(inputs: Mix6ForwardPrimitiveInputs<Self>) -> FloatTensor<Self> {
-            fused_mix6_stacked_autodiff::<R, F, I, BT, C>(inputs)
-        }
-    }
-
-    #[derive(Debug)]
-    struct FusedMix6Backward;
-
-    impl<R, F, I, BT> Backward<CubeBackend<R, F, I, BT>, 7> for FusedMix6Backward
-    where
-        R: CubeRuntime,
-        F: FloatElement + CubeElement,
-        I: IntElement,
-        BT: BoolElement,
-    {
-        type State = Mix6BackwardState<CubeBackend<R, F, I, BT>>;
-
-        fn backward(
-            self,
-            ops: Ops<Self::State, 7>,
-            grads: &mut Gradients,
-            _checkpointer: &mut Checkpointer,
-        ) {
-            let [
-                node_embedded_context,
-                node_receptance_scale,
-                node_weight_decay_scale,
-                node_key_scale,
-                node_value_scale,
-                node_learning_rate_scale,
-                node_gate_scale,
-            ] = ops.parents;
-            let output_grad = grads.consume::<CubeBackend<R, F, I, BT>>(&ops.node);
-            let grads_out = mix6_backward::<R, F, I, BT>(output_grad, ops.state);
-
-            if let Some(node) = node_embedded_context {
-                grads
-                    .register::<CubeBackend<R, F, I, BT>>(node.id, grads_out.embedded_context_grad);
-            }
-            if let Some(node) = node_receptance_scale {
-                grads
-                    .register::<CubeBackend<R, F, I, BT>>(node.id, grads_out.receptance_scale_grad);
-            }
-            if let Some(node) = node_weight_decay_scale {
-                grads.register::<CubeBackend<R, F, I, BT>>(
-                    node.id,
-                    grads_out.weight_decay_scale_grad,
-                );
-            }
-            if let Some(node) = node_key_scale {
-                grads.register::<CubeBackend<R, F, I, BT>>(node.id, grads_out.key_scale_grad);
-            }
-            if let Some(node) = node_value_scale {
-                grads.register::<CubeBackend<R, F, I, BT>>(node.id, grads_out.value_scale_grad);
-            }
-            if let Some(node) = node_learning_rate_scale {
-                grads.register::<CubeBackend<R, F, I, BT>>(
-                    node.id,
-                    grads_out.learning_rate_scale_grad,
-                );
-            }
-            if let Some(node) = node_gate_scale {
-                grads.register::<CubeBackend<R, F, I, BT>>(node.id, grads_out.gate_scale_grad);
-            }
-        }
-    }
-
-    fn fused_mix6_stacked_autodiff<R, F, I, BT, C>(
-        inputs: Mix6ForwardPrimitiveInputs<Autodiff<CubeBackend<R, F, I, BT>, C>>,
-    ) -> FloatTensor<Autodiff<CubeBackend<R, F, I, BT>, C>>
-    where
-        R: CubeRuntime,
-        F: FloatElement + CubeElement,
-        I: IntElement,
-        BT: BoolElement,
-        C: CheckpointStrategy,
-    {
-        let Mix6ForwardPrimitiveInputs {
-            embedded_context,
-            receptance_scale,
-            weight_decay_scale,
-            key_scale,
-            value_scale,
-            learning_rate_scale,
-            gate_scale,
-        } = inputs;
-
-        assert_linear_readable("embedded_context", &embedded_context.primitive);
-        assert_linear_readable("receptance_scale", &receptance_scale.primitive);
-        assert_linear_readable("weight_decay_scale", &weight_decay_scale.primitive);
-        assert_linear_readable("key_scale", &key_scale.primitive);
-        assert_linear_readable("value_scale", &value_scale.primitive);
-        assert_linear_readable("learning_rate_scale", &learning_rate_scale.primitive);
-        assert_linear_readable("gate_scale", &gate_scale.primitive);
-
-        let embedded_context_primitive = embedded_context.primitive.clone();
-        let receptance_scale_primitive = receptance_scale.primitive.clone();
-        let weight_decay_scale_primitive = weight_decay_scale.primitive.clone();
-        let key_scale_primitive = key_scale.primitive.clone();
-        let value_scale_primitive = value_scale.primitive.clone();
-        let learning_rate_scale_primitive = learning_rate_scale.primitive.clone();
-        let gate_scale_primitive = gate_scale.primitive.clone();
-
-        let parents = [
-            embedded_context.node.clone(),
-            receptance_scale.node.clone(),
-            weight_decay_scale.node.clone(),
-            key_scale.node.clone(),
-            value_scale.node.clone(),
-            learning_rate_scale.node.clone(),
-            gate_scale.node.clone(),
-        ];
-        let stacked_output = mix6_stacked_forward::<R, F, I, BT>(
-            embedded_context_primitive.clone(),
-            receptance_scale_primitive.clone(),
-            weight_decay_scale_primitive.clone(),
-            key_scale_primitive.clone(),
-            value_scale_primitive.clone(),
-            learning_rate_scale_primitive.clone(),
-            gate_scale_primitive.clone(),
-        );
-        let state = Mix6BackwardState {
-            embedded_context: embedded_context_primitive,
-            receptance_scale: receptance_scale_primitive,
-            weight_decay_scale: weight_decay_scale_primitive,
-            key_scale: key_scale_primitive,
-            value_scale: value_scale_primitive,
-            learning_rate_scale: learning_rate_scale_primitive,
-            gate_scale: gate_scale_primitive,
-        };
-
-        match FusedMix6Backward
-            .prepare::<C>(parents)
-            .compute_bound()
-            .stateful()
-        {
-            OpsKind::Tracked(prep) => prep.finish(state, stacked_output),
-            OpsKind::UnTracked(prep) => prep.finish(stacked_output),
         }
     }
 
     #[derive(Debug, Clone)]
-    struct Mix6BackwardState<B: burn::tensor::backend::Backend> {
+    struct Mix6BranchBackwardState<B: burn::tensor::backend::Backend> {
         embedded_context: FloatTensor<B>,
-        receptance_scale: FloatTensor<B>,
-        weight_decay_scale: FloatTensor<B>,
-        key_scale: FloatTensor<B>,
-        value_scale: FloatTensor<B>,
-        learning_rate_scale: FloatTensor<B>,
-        gate_scale: FloatTensor<B>,
+        scale: FloatTensor<B>,
     }
 
     #[derive(Debug, Clone)]
-    struct Mix6BackwardPrimitiveOutput<B: burn::tensor::backend::Backend> {
+    struct Mix6BranchBackwardPrimitiveOutput<B: burn::tensor::backend::Backend> {
         embedded_context_grad: FloatTensor<B>,
-        receptance_scale_grad: FloatTensor<B>,
-        weight_decay_scale_grad: FloatTensor<B>,
-        key_scale_grad: FloatTensor<B>,
-        value_scale_grad: FloatTensor<B>,
-        learning_rate_scale_grad: FloatTensor<B>,
-        gate_scale_grad: FloatTensor<B>,
+        scale_grad: FloatTensor<B>,
     }
 
-    impl<R, F, I, BT> AutotuneOutput for Mix6BackwardPrimitiveOutput<CubeBackend<R, F, I, BT>>
+    impl<R, F, I, BT> AutotuneOutput for Mix6BranchBackwardPrimitiveOutput<CubeBackend<R, F, I, BT>>
     where
         R: CubeRuntime,
         F: FloatElement,
@@ -375,28 +277,47 @@ mod cube_impl {
                 &self.embedded_context_grad,
                 other.embedded_context_grad,
             );
-            AutotuneOutput::check_equivalence(
-                &self.receptance_scale_grad,
-                other.receptance_scale_grad,
-            );
-            AutotuneOutput::check_equivalence(
-                &self.weight_decay_scale_grad,
-                other.weight_decay_scale_grad,
-            );
-            AutotuneOutput::check_equivalence(&self.key_scale_grad, other.key_scale_grad);
-            AutotuneOutput::check_equivalence(&self.value_scale_grad, other.value_scale_grad);
-            AutotuneOutput::check_equivalence(
-                &self.learning_rate_scale_grad,
-                other.learning_rate_scale_grad,
-            );
-            AutotuneOutput::check_equivalence(&self.gate_scale_grad, other.gate_scale_grad);
+            AutotuneOutput::check_equivalence(&self.scale_grad, other.scale_grad);
         }
     }
 
-    fn slice_branch<R, F, I, BT, C>(
-        stacked_output: FloatTensor<Autodiff<CubeBackend<R, F, I, BT>, C>>,
-        branch_index: usize,
-        shape: [usize; 3],
+    #[derive(Debug)]
+    struct FusedMix6BranchBackward;
+
+    impl<R, F, I, BT> Backward<CubeBackend<R, F, I, BT>, 2> for FusedMix6BranchBackward
+    where
+        R: CubeRuntime,
+        F: FloatElement + CubeElement,
+        I: IntElement,
+        BT: BoolElement,
+    {
+        type State = Mix6BranchBackwardState<CubeBackend<R, F, I, BT>>;
+
+        fn backward(
+            self,
+            ops: Ops<Self::State, 2>,
+            grads: &mut Gradients,
+            _checkpointer: &mut Checkpointer,
+        ) {
+            let [node_embedded_context, node_scale] = ops.parents;
+            let output_grad = grads.consume::<CubeBackend<R, F, I, BT>>(&ops.node);
+            let grads_out = mix6_branch_backward::<R, F, I, BT>(output_grad, ops.state);
+
+            if let Some(node) = node_embedded_context {
+                grads
+                    .register::<CubeBackend<R, F, I, BT>>(node.id, grads_out.embedded_context_grad);
+            }
+            if let Some(node) = node_scale {
+                grads.register::<CubeBackend<R, F, I, BT>>(node.id, grads_out.scale_grad);
+            }
+        }
+    }
+
+    fn finish_branch<R, F, I, BT, C>(
+        output: FloatTensor<CubeBackend<R, F, I, BT>>,
+        embedded_context: &FloatTensor<Autodiff<CubeBackend<R, F, I, BT>, C>>,
+        scale: &FloatTensor<Autodiff<CubeBackend<R, F, I, BT>, C>>,
+        state: Mix6BranchBackwardState<CubeBackend<R, F, I, BT>>,
     ) -> FloatTensor<Autodiff<CubeBackend<R, F, I, BT>, C>>
     where
         R: CubeRuntime,
@@ -405,505 +326,93 @@ mod cube_impl {
         BT: BoolElement,
         C: CheckpointStrategy,
     {
-        let start = branch_index as isize;
-        let output = Autodiff::<CubeBackend<R, F, I, BT>, C>::float_slice(
-            stacked_output,
-            &[
-                Slice::new(start, Some(start + 1), 1),
-                Slice::full(),
-                Slice::full(),
-                Slice::full(),
-            ],
-        );
-
-        Autodiff::<CubeBackend<R, F, I, BT>, C>::float_reshape(output, Shape::new(shape))
-    }
-
-    fn mix6_stacked_forward<
-        R: CubeRuntime,
-        F: FloatElement + CubeElement,
-        I: IntElement,
-        BT: BoolElement,
-    >(
-        embedded_context: CubeTensor<R>,
-        receptance_scale: CubeTensor<R>,
-        weight_decay_scale: CubeTensor<R>,
-        key_scale: CubeTensor<R>,
-        value_scale: CubeTensor<R>,
-        learning_rate_scale: CubeTensor<R>,
-        gate_scale: CubeTensor<R>,
-    ) -> FloatTensor<CubeBackend<R, F, I, BT>> {
-        let shape = embedded_context.meta.shape().clone();
-        let client = embedded_context.client.clone();
-        let output_shape = Shape::new([6, shape[0], shape[1], shape[2]]);
-        let output = empty_device::<R, F>(
-            client.clone(),
-            embedded_context.device.clone(),
-            output_shape,
-        );
-        let vector_size = best_line_size(
-            &[
-                &embedded_context,
-                &receptance_scale,
-                &weight_decay_scale,
-                &key_scale,
-                &value_scale,
-                &learning_rate_scale,
-                &gate_scale,
-                &output,
-            ],
-            shape.num_dims() - 1,
-        );
-        let working_units = shape.num_elements() / vector_size;
-        let cube_dim = CubeDim::new(&client, working_units);
-        let cube_count = calculate_cube_count_elemwise(&client, working_units, cube_dim);
-        let address_type = max_address_type(&[
-            &embedded_context,
-            &receptance_scale,
-            &weight_decay_scale,
-            &key_scale,
-            &value_scale,
-            &learning_rate_scale,
-            &gate_scale,
-            &output,
-        ]);
-
-        // Each work unit computes one embedded-dimension vector for one token and writes all six
-        // branch outputs into contiguous branch segments of a stacked tensor. The stacked shape
-        // gives Burn autodiff one output node, so the backward pass can consume all branch grads in
-        // a single fused scan.
-        // SAFETY: The public contract and autodiff entrypoint check shape/dtype/device/contiguity.
-        // `best_line_size` only selects vector widths that divide `embedded_dim`.
-        unsafe {
-            mix6_stacked_forward_kernel::launch_unchecked::<F, R>(
-                &client,
-                cube_count,
-                cube_dim,
-                address_type,
-                vector_size,
-                Mix6ForwardInputsLaunch::new(
-                    embedded_context.into_linear_view(),
-                    receptance_scale.into_linear_view(),
-                    weight_decay_scale.into_linear_view(),
-                    key_scale.into_linear_view(),
-                    value_scale.into_linear_view(),
-                    learning_rate_scale.into_linear_view(),
-                    gate_scale.into_linear_view(),
-                ),
-                Mix6StackedForwardOutputLaunch::new(output.clone().into_linear_view()),
-                shape[1],
-                working_units,
-            );
+        match FusedMix6BranchBackward
+            .prepare::<C>([embedded_context.node.clone(), scale.node.clone()])
+            .compute_bound()
+            .stateful()
+        {
+            OpsKind::Tracked(prep) => prep.finish(state, output),
+            OpsKind::UnTracked(prep) => prep.finish(output),
         }
-
-        output
     }
 
-    fn mix6_backward<
+    fn mix6_branch_backward<
         R: CubeRuntime,
         F: FloatElement + CubeElement,
         I: IntElement,
         BT: BoolElement,
     >(
         output_grad: FloatTensor<CubeBackend<R, F, I, BT>>,
-        state: Mix6BackwardState<CubeBackend<R, F, I, BT>>,
-    ) -> Mix6BackwardPrimitiveOutput<CubeBackend<R, F, I, BT>> {
-        let Mix6BackwardState {
+        state: Mix6BranchBackwardState<CubeBackend<R, F, I, BT>>,
+    ) -> Mix6BranchBackwardPrimitiveOutput<CubeBackend<R, F, I, BT>> {
+        let Mix6BranchBackwardState {
             embedded_context,
-            receptance_scale,
-            weight_decay_scale,
-            key_scale,
-            value_scale,
-            learning_rate_scale,
-            gate_scale,
+            scale,
         } = state;
 
         assert_linear_readable("output_grad", &output_grad);
         assert_linear_readable("embedded_context", &embedded_context);
-        assert_linear_readable("receptance_scale", &receptance_scale);
-        assert_linear_readable("weight_decay_scale", &weight_decay_scale);
-        assert_linear_readable("key_scale", &key_scale);
-        assert_linear_readable("value_scale", &value_scale);
-        assert_linear_readable("learning_rate_scale", &learning_rate_scale);
-        assert_linear_readable("gate_scale", &gate_scale);
+        assert_linear_readable("scale", &scale);
 
         let client = embedded_context.client.clone();
-        let key = |(
-            output_grad,
-            embedded_context,
-            receptance_scale,
-            weight_decay_scale,
-            key_scale,
-            value_scale,
-            learning_rate_scale,
-            gate_scale,
-        ): &(
+        let key = |(output_grad, embedded_context, scale): &(
             CubeTensor<R>,
             CubeTensor<R>,
             CubeTensor<R>,
-            CubeTensor<R>,
-            CubeTensor<R>,
-            CubeTensor<R>,
-            CubeTensor<R>,
-            CubeTensor<R>,
-        )| {
-            let shape = embedded_context.meta.shape();
-            let hardware = CubeHardwareFingerprint::from_hardware(
-                &embedded_context.client.properties().hardware,
-            );
+        )| mix6_branch_backward_key::<R>(output_grad, embedded_context, scale);
 
-            Mix6BackwardAutotuneKey {
-                runtime: R::name(&embedded_context.client).to_owned(),
-                dtype: embedded_context.dtype,
-                num_elements: anchor(shape.num_elements(), None, Some(1), None),
-                d_model: shape[2],
-                rows: anchor(shape[0] * shape[1], None, Some(1), None),
-                hardware,
-                max_line_size: max_line_size_backward(
-                    output_grad,
-                    embedded_context,
-                    &[
-                        receptance_scale,
-                        weight_decay_scale,
-                        key_scale,
-                        value_scale,
-                        learning_rate_scale,
-                        gate_scale,
-                    ],
-                ),
-                is_in_place: false,
-                deterministic: true,
-            }
-        };
+        let direct_key = mix6_branch_backward_key::<R>(&output_grad, &embedded_context, &scale);
+        if embedded_context.meta.shape().num_elements() >= LARGE_AUTOTUNE_NUM_ELEMENTS {
+            let line_size =
+                fixed_large_shape_line_size(direct_key.max_line_size, direct_key.d_model);
+            let block_size =
+                FIXED_LARGE_SHAPE_BLOCK_SIZE.min(direct_key.hardware.max_units_per_cube);
+
+            return launch_mix6_branch_backward_candidate::<R, F, I, BT>(
+                output_grad,
+                embedded_context,
+                scale,
+                line_size,
+                block_size,
+                FIXED_LARGE_SHAPE_BT_TILE,
+            )
+            .unwrap_or_else(|err| panic!("large mix6 branch backward launch failed: {err}"));
+        }
 
         let input_gen = |_key: &Mix6BackwardAutotuneKey,
-                         (
-            output_grad,
-            embedded_context,
-            receptance_scale,
-            weight_decay_scale,
-            key_scale,
-            value_scale,
-            learning_rate_scale,
-            gate_scale,
-        ): &(
+                         (output_grad, embedded_context, scale): &(
             CubeTensor<R>,
             CubeTensor<R>,
             CubeTensor<R>,
-            CubeTensor<R>,
-            CubeTensor<R>,
-            CubeTensor<R>,
-            CubeTensor<R>,
-            CubeTensor<R>,
-        )| {
-            (
-                output_grad.copy(),
-                embedded_context.copy(),
-                receptance_scale.copy(),
-                weight_decay_scale.copy(),
-                key_scale.copy(),
-                value_scale.copy(),
-                learning_rate_scale.copy(),
-                gate_scale.copy(),
-            )
-        };
+        )| { (output_grad.copy(), embedded_context.copy(), scale.copy()) };
 
         static TUNER: LocalTuner<Mix6BackwardAutotuneKey, CubeTuneId> =
-            local_tuner!("rwkv7-time-mixer-mix6-backward");
+            local_tuner!("rwkv7-time-mixer-mix6-branch-backward");
 
-        let tunables =
-            TUNER.init(move || {
-                let launch_group =
-                    TuneGroup::<Mix6BackwardAutotuneKey>::new("line_size_reduce_tile", |_| 1);
-                let mut set = TunableSet::new(key, input_gen);
+        let tunables = TUNER.init(move || {
+            let launch_group =
+                TuneGroup::<Mix6BackwardAutotuneKey>::new("line_size_reduce_tile", |_| 1);
+            let mut set = TunableSet::new(key, input_gen);
 
-                for line_size in LINE_SIZE_CANDIDATES {
-                    for block_size in REDUCE_BLOCK_SIZE_CANDIDATES {
-                        for bt_tile in BT_TILE_CANDIDATES {
-                            set = set.with(
+            for line_size in LINE_SIZE_CANDIDATES {
+                for block_size in REDUCE_BLOCK_SIZE_CANDIDATES {
+                    for bt_tile in BT_TILE_CANDIDATES {
+                        set = set.with(
                             Tunable::new(
                                 &format!("line_{line_size}_block_{block_size}_bt_{bt_tile}"),
-                                move |(
-                                    output_grad,
-                                    embedded_context,
-                                    receptance_scale,
-                                    weight_decay_scale,
-                                    key_scale,
-                                    value_scale,
-                                    learning_rate_scale,
-                                    gate_scale,
-                                ): (
-                                    CubeTensor<R>,
-                                    CubeTensor<R>,
-                                    CubeTensor<R>,
-                                    CubeTensor<R>,
-                                    CubeTensor<R>,
+                                move |(output_grad, embedded_context, scale): (
                                     CubeTensor<R>,
                                     CubeTensor<R>,
                                     CubeTensor<R>,
                                 )| {
-                                    Ok::<_, String>({
-                                    let shape = embedded_context.meta.shape().clone();
-                                    let [batch_size, context_len, embedded_dim] = shape.dims();
-                                    let bt_len = batch_size * context_len;
-                                    let client = embedded_context.client.clone();
-                                    let device = embedded_context.device.clone();
-                                    let scale_shape = Shape::new([1, 1, embedded_dim]);
-
-                                    if bt_len == 0 {
-                                        return Ok(Mix6BackwardPrimitiveOutput::<
-                                            CubeBackend<R, F, I, BT>,
-                                        > {
-                                            embedded_context_grad: zeros_client::<R>(
-                                                client.clone(),
-                                                device.clone(),
-                                                shape,
-                                                embedded_context.dtype,
-                                            ),
-                                            receptance_scale_grad: zeros_client::<R>(
-                                                client.clone(),
-                                                device.clone(),
-                                                scale_shape.clone(),
-                                                embedded_context.dtype,
-                                            ),
-                                            weight_decay_scale_grad: zeros_client::<R>(
-                                                client.clone(),
-                                                device.clone(),
-                                                scale_shape.clone(),
-                                                embedded_context.dtype,
-                                            ),
-                                            key_scale_grad: zeros_client::<R>(
-                                                client.clone(),
-                                                device.clone(),
-                                                scale_shape.clone(),
-                                                embedded_context.dtype,
-                                            ),
-                                            value_scale_grad: zeros_client::<R>(
-                                                client.clone(),
-                                                device.clone(),
-                                                scale_shape.clone(),
-                                                embedded_context.dtype,
-                                            ),
-                                            learning_rate_scale_grad: zeros_client::<R>(
-                                                client.clone(),
-                                                device.clone(),
-                                                scale_shape.clone(),
-                                                embedded_context.dtype,
-                                            ),
-                                            gate_scale_grad: zeros_client::<R>(
-                                                client,
-                                                device,
-                                                scale_shape,
-                                                embedded_context.dtype,
-                                            ),
-                                        });
-                                    }
-
-                                    let embedded_context_grad =
-                                        empty_device::<R, F>(
-                                            client.clone(),
-                                            device.clone(),
-                                            shape,
-                                        );
-                                    let num_bt_tiles = bt_len.div_ceil(bt_tile);
-                                    let partial_shape = Shape::new([num_bt_tiles, embedded_dim]);
-                                    let partial_receptance_scale_grad = empty_device::<R, F>(
-                                        client.clone(),
-                                        device.clone(),
-                                        partial_shape.clone(),
-                                    );
-                                    let partial_weight_decay_scale_grad = empty_device::<R, F>(
-                                        client.clone(),
-                                        device.clone(),
-                                        partial_shape.clone(),
-                                    );
-                                    let partial_key_scale_grad = empty_device::<R, F>(
-                                        client.clone(),
-                                        device.clone(),
-                                        partial_shape.clone(),
-                                    );
-                                    let partial_value_scale_grad = empty_device::<R, F>(
-                                        client.clone(),
-                                        device.clone(),
-                                        partial_shape.clone(),
-                                    );
-                                    let partial_learning_rate_scale_grad = empty_device::<R, F>(
-                                        client.clone(),
-                                        device.clone(),
-                                        partial_shape.clone(),
-                                    );
-                                    let partial_gate_scale_grad = empty_device::<R, F>(
-                                        client.clone(),
-                                        device.clone(),
-                                        partial_shape,
-                                    );
-                                    let receptance_scale_grad = empty_device::<R, F>(
-                                        client.clone(),
-                                        device.clone(),
-                                        scale_shape.clone(),
-                                    );
-                                    let weight_decay_scale_grad = empty_device::<R, F>(
-                                        client.clone(),
-                                        device.clone(),
-                                        scale_shape.clone(),
-                                    );
-                                    let key_scale_grad = empty_device::<R, F>(
-                                        client.clone(),
-                                        device.clone(),
-                                        scale_shape.clone(),
-                                    );
-                                    let value_scale_grad = empty_device::<R, F>(
-                                        client.clone(),
-                                        device.clone(),
-                                        scale_shape.clone(),
-                                    );
-                                    let learning_rate_scale_grad = empty_device::<R, F>(
-                                        client.clone(),
-                                        device.clone(),
-                                        scale_shape.clone(),
-                                    );
-                                    let gate_scale_grad = empty_device::<R, F>(
-                                        client.clone(),
-                                        device.clone(),
-                                        scale_shape,
-                                    );
-                                    let channel_vecs = embedded_dim / line_size;
-                                    let cubes_x =
-                                        channel_vecs.div_ceil(block_size as usize) as u32;
-                                    let partial_address_type = max_address_type(&[
-                                        &output_grad,
-                                        &embedded_context,
-                                        &receptance_scale,
-                                        &weight_decay_scale,
-                                        &key_scale,
-                                        &value_scale,
-                                        &learning_rate_scale,
-                                        &gate_scale,
-                                        &embedded_context_grad,
-                                        &partial_receptance_scale_grad,
-                                        &partial_weight_decay_scale_grad,
-                                        &partial_key_scale_grad,
-                                        &partial_value_scale_grad,
-                                        &partial_learning_rate_scale_grad,
-                                        &partial_gate_scale_grad,
-                                    ]);
-
-                                    // One worker streams a `[batch_size, context_len]` tile for one
-                                    // embedded-dimension vector. It reuses the six scale vectors,
-                                    // reads next-token branch grads only inside a sequence, writes
-                                    // `embedded_context_grad`, and accumulates six scale partials.
-                                    // SAFETY: The public contract checks input shape/dtype/device,
-                                    // the autodiff entrypoint checks contiguity, and autotune only
-                                    // enables vector widths that divide `embedded_dim`.
-                                    unsafe {
-                                        mix6_backward_partial_kernel::launch_unchecked::<F, R>(
-                                            &client,
-                                            CubeCount::Static(
-                                                cubes_x,
-                                                num_bt_tiles as u32,
-                                                1,
-                                            ),
-                                            CubeDim::new_1d(block_size),
-                                            partial_address_type,
-                                            line_size,
-                                            Mix6BackwardInputsLaunch::new(
-                                                output_grad.into_linear_view(),
-                                                embedded_context.into_linear_view(),
-                                                receptance_scale.into_linear_view(),
-                                                weight_decay_scale.into_linear_view(),
-                                                key_scale.into_linear_view(),
-                                                value_scale.into_linear_view(),
-                                                learning_rate_scale.into_linear_view(),
-                                                gate_scale.into_linear_view(),
-                                            ),
-                                            Mix6BackwardOutputsLaunch::new(
-                                                embedded_context_grad
-                                                    .clone()
-                                                    .into_linear_view(),
-                                                partial_receptance_scale_grad
-                                                    .clone()
-                                                    .into_linear_view(),
-                                                partial_weight_decay_scale_grad
-                                                    .clone()
-                                                    .into_linear_view(),
-                                                partial_key_scale_grad
-                                                    .clone()
-                                                    .into_linear_view(),
-                                                partial_value_scale_grad
-                                                    .clone()
-                                                    .into_linear_view(),
-                                                partial_learning_rate_scale_grad
-                                                    .clone()
-                                                    .into_linear_view(),
-                                                partial_gate_scale_grad
-                                                    .clone()
-                                                    .into_linear_view(),
-                                            ),
-                                            channel_vecs,
-                                            bt_len,
-                                            context_len,
-                                            bt_tile,
-                                        );
-                                    }
-
-                                    let finalize_address_type = max_address_type(&[
-                                        &partial_receptance_scale_grad,
-                                        &partial_weight_decay_scale_grad,
-                                        &partial_key_scale_grad,
-                                        &partial_value_scale_grad,
-                                        &partial_learning_rate_scale_grad,
-                                        &partial_gate_scale_grad,
-                                        &receptance_scale_grad,
-                                        &weight_decay_scale_grad,
-                                        &key_scale_grad,
-                                        &value_scale_grad,
-                                        &learning_rate_scale_grad,
-                                        &gate_scale_grad,
-                                    ]);
-
-                                    // SAFETY: Partial buffers are shaped `[num_bt_tiles,
-                                    // embedded_dim]`, and the finalize kernel bounds-checks the
-                                    // tuned channel-vector grid.
-                                    unsafe {
-                                        mix6_backward_finalize_kernel::launch_unchecked::<F, R>(
-                                            &client,
-                                            CubeCount::Static(cubes_x, 1, 1),
-                                            CubeDim::new_1d(block_size),
-                                            finalize_address_type,
-                                            line_size,
-                                            Mix6BackwardFinalizeInputsLaunch::new(
-                                                partial_receptance_scale_grad.into_linear_view(),
-                                                partial_weight_decay_scale_grad.into_linear_view(),
-                                                partial_key_scale_grad.into_linear_view(),
-                                                partial_value_scale_grad.into_linear_view(),
-                                                partial_learning_rate_scale_grad.into_linear_view(),
-                                                partial_gate_scale_grad.into_linear_view(),
-                                            ),
-                                            Mix6BackwardFinalizeOutputsLaunch::new(
-                                                receptance_scale_grad.clone().into_linear_view(),
-                                                weight_decay_scale_grad.clone().into_linear_view(),
-                                                key_scale_grad.clone().into_linear_view(),
-                                                value_scale_grad.clone().into_linear_view(),
-                                                learning_rate_scale_grad
-                                                    .clone()
-                                                    .into_linear_view(),
-                                                gate_scale_grad.clone().into_linear_view(),
-                                            ),
-                                            channel_vecs,
-                                            num_bt_tiles,
-                                        );
-                                    }
-
-                                    Mix6BackwardPrimitiveOutput::<CubeBackend<R, F, I, BT>> {
-                                        embedded_context_grad,
-                                        receptance_scale_grad,
-                                        weight_decay_scale_grad,
-                                        key_scale_grad,
-                                        value_scale_grad,
-                                        learning_rate_scale_grad,
-                                        gate_scale_grad,
-                                    }
-                                    })
+                                    launch_mix6_branch_backward_candidate::<R, F, I, BT>(
+                                        output_grad,
+                                        embedded_context,
+                                        scale,
+                                        line_size,
+                                        block_size,
+                                        bt_tile,
+                                    )
                                 },
                             )
                             .group(&launch_group, move |key| {
@@ -917,33 +426,172 @@ mod cube_impl {
                                 }
                             }),
                         );
-                        }
                     }
                 }
+            }
 
-                set
-            });
+            set
+        });
 
         TUNER.execute(
             &CubeTuneId::new(&embedded_context.client, &embedded_context.device),
             &client,
             tunables,
-            (
-                output_grad,
-                embedded_context,
-                receptance_scale,
-                weight_decay_scale,
-                key_scale,
-                value_scale,
-                learning_rate_scale,
-                gate_scale,
-            ),
+            (output_grad, embedded_context, scale),
         )
+    }
+
+    fn mix6_branch_backward_key<R: CubeRuntime>(
+        output_grad: &CubeTensor<R>,
+        embedded_context: &CubeTensor<R>,
+        scale: &CubeTensor<R>,
+    ) -> Mix6BackwardAutotuneKey {
+        let shape = embedded_context.meta.shape();
+        let hardware =
+            CubeHardwareFingerprint::from_hardware(&embedded_context.client.properties().hardware);
+
+        Mix6BackwardAutotuneKey {
+            runtime: R::name(&embedded_context.client).to_owned(),
+            dtype: embedded_context.dtype,
+            num_elements: anchor(shape.num_elements(), None, Some(1), None),
+            d_model: shape[2],
+            rows: anchor(shape[0] * shape[1], None, Some(1), None),
+            hardware,
+            max_line_size: max_line_size_many(
+                &[output_grad, embedded_context, scale],
+                shape.num_dims() - 1,
+            ),
+            is_in_place: false,
+            deterministic: true,
+        }
+    }
+
+    fn launch_mix6_branch_backward_candidate<
+        R: CubeRuntime,
+        F: FloatElement + CubeElement,
+        I: IntElement,
+        BT: BoolElement,
+    >(
+        output_grad: CubeTensor<R>,
+        embedded_context: CubeTensor<R>,
+        scale: CubeTensor<R>,
+        line_size: usize,
+        block_size: u32,
+        bt_tile: usize,
+    ) -> Result<Mix6BranchBackwardPrimitiveOutput<CubeBackend<R, F, I, BT>>, String> {
+        let shape = embedded_context.meta.shape().clone();
+        let [batch_size, context_len, embedded_dim] = shape.dims();
+        let bt_len = batch_size * context_len;
+        let client = embedded_context.client.clone();
+        let device = embedded_context.device.clone();
+        let scale_shape = Shape::new([1, 1, embedded_dim]);
+
+        if bt_len == 0 {
+            return Ok(
+                Mix6BranchBackwardPrimitiveOutput::<CubeBackend<R, F, I, BT>> {
+                    embedded_context_grad: zeros_client::<R>(
+                        client.clone(),
+                        device.clone(),
+                        shape,
+                        embedded_context.dtype,
+                    ),
+                    scale_grad: zeros_client::<R>(
+                        client,
+                        device,
+                        scale_shape,
+                        embedded_context.dtype,
+                    ),
+                },
+            );
+        }
+
+        let embedded_context_grad = empty_device::<R, F>(client.clone(), device.clone(), shape);
+        let num_bt_tiles = bt_len.div_ceil(bt_tile);
+        let partial_shape = Shape::new([num_bt_tiles, embedded_dim]);
+        let partial_scale_grad =
+            empty_device::<R, F>(client.clone(), device.clone(), partial_shape);
+        let scale_grad = empty_device::<R, F>(client.clone(), device.clone(), scale_shape);
+        let channel_vecs = embedded_dim / line_size;
+        let cubes_x = channel_vecs.div_ceil(block_size as usize) as u32;
+        let partial_address_type = max_address_type(&[
+            &output_grad,
+            &embedded_context,
+            &scale,
+            &embedded_context_grad,
+            &partial_scale_grad,
+        ]);
+
+        // One worker streams a `[batch_size, context_len]` tile for one embedded-dimension vector
+        // and one branch. The six branch outputs use independent autodiff nodes; Burn accumulates
+        // their `embedded_context` grads at the shared parent.
+        // SAFETY: The public contract checks input shape/dtype/device, the autodiff entrypoint
+        // checks contiguity, and callers only pass vector widths that divide `embedded_dim`.
+        unsafe {
+            mix6_branch_backward_partial_kernel::launch_unchecked::<F, R>(
+                &client,
+                CubeCount::Static(cubes_x, num_bt_tiles as u32, 1),
+                CubeDim::new_1d(block_size),
+                partial_address_type,
+                line_size,
+                Mix6BranchBackwardInputsLaunch::new(
+                    output_grad.into_linear_view(),
+                    embedded_context.into_linear_view(),
+                    scale.into_linear_view(),
+                ),
+                Mix6BranchBackwardOutputsLaunch::new(
+                    embedded_context_grad.clone().into_linear_view(),
+                    partial_scale_grad.clone().into_linear_view(),
+                ),
+                channel_vecs,
+                bt_len,
+                context_len,
+                bt_tile,
+            );
+        }
+
+        let finalize_address_type = max_address_type(&[&partial_scale_grad, &scale_grad]);
+
+        // SAFETY: Partial buffers are shaped `[num_bt_tiles, embedded_dim]`, and the finalize
+        // kernel bounds-checks the tuned channel-vector grid.
+        unsafe {
+            mix6_branch_backward_finalize_kernel::launch_unchecked::<F, R>(
+                &client,
+                CubeCount::Static(cubes_x, 1, 1),
+                CubeDim::new_1d(block_size),
+                finalize_address_type,
+                line_size,
+                Mix6BranchBackwardFinalizeInputsLaunch::new(partial_scale_grad.into_linear_view()),
+                Mix6BranchBackwardFinalizeOutputsLaunch::new(scale_grad.clone().into_linear_view()),
+                channel_vecs,
+                num_bt_tiles,
+            );
+        }
+
+        Ok(
+            Mix6BranchBackwardPrimitiveOutput::<CubeBackend<R, F, I, BT>> {
+                embedded_context_grad,
+                scale_grad,
+            },
+        )
+    }
+
+    fn fixed_large_shape_line_size(max_line_size: usize, d_model: usize) -> usize {
+        for line_size in FIXED_LARGE_SHAPE_LINE_SIZE_PREFERENCE {
+            if line_size <= max_line_size && d_model.is_multiple_of(line_size) {
+                return line_size;
+            }
+        }
+
+        1
     }
 
     const LINE_SIZE_CANDIDATES: [usize; 7] = [1, 2, 4, 8, 16, 32, 64];
     const REDUCE_BLOCK_SIZE_CANDIDATES: [u32; 3] = [64, 128, 256];
     const BT_TILE_CANDIDATES: [usize; 4] = [8, 16, 32, 64];
+    const LARGE_AUTOTUNE_NUM_ELEMENTS: usize = 16 * 1024 * 1024;
+    const FIXED_LARGE_SHAPE_LINE_SIZE_PREFERENCE: [usize; 4] = [8, 4, 2, 1];
+    const FIXED_LARGE_SHAPE_BLOCK_SIZE: u32 = 128;
+    const FIXED_LARGE_SHAPE_BT_TILE: usize = 64;
 
     #[derive(Hash, Eq, PartialEq, Debug, Clone, Serialize, Deserialize)]
     struct Mix6BackwardAutotuneKey {
@@ -978,59 +626,6 @@ mod cube_impl {
 
     impl AutotuneKey for Mix6BackwardAutotuneKey {}
 
-    fn best_line_size<R: CubeRuntime>(tensors: &[&CubeTensor<R>], axis: usize) -> usize {
-        let max_line_size = max_line_size_many(tensors, axis);
-        let innermost_dim = tensors[0].meta.shape()[axis];
-
-        for line_size in LINE_SIZE_CANDIDATES.into_iter().rev() {
-            if line_size <= max_line_size && innermost_dim.is_multiple_of(line_size) {
-                return line_size;
-            }
-        }
-
-        1
-    }
-
-    fn max_line_size_backward<R: CubeRuntime>(
-        output_grad: &CubeTensor<R>,
-        embedded_context: &CubeTensor<R>,
-        scales: &[&CubeTensor<R>],
-    ) -> usize {
-        let output_grad_line_size = tensor_vector_size_parallel(
-            output_grad
-                .client
-                .io_optimized_vector_sizes(output_grad.dtype.size()),
-            output_grad.meta.shape(),
-            output_grad.meta.strides(),
-            output_grad.meta.shape().num_dims() - 1,
-        );
-        let embedded_context_line_size = tensor_vector_size_parallel(
-            embedded_context
-                .client
-                .io_optimized_vector_sizes(embedded_context.dtype.size()),
-            embedded_context.meta.shape(),
-            embedded_context.meta.strides(),
-            embedded_context.meta.shape().num_dims() - 1,
-        );
-        let scale_line_size = scales
-            .iter()
-            .map(|scale| {
-                tensor_vector_size_parallel(
-                    scale.client.io_optimized_vector_sizes(scale.dtype.size()),
-                    scale.meta.shape(),
-                    scale.meta.strides(),
-                    scale.meta.shape().num_dims() - 1,
-                )
-            })
-            .min()
-            .unwrap_or(1);
-
-        output_grad_line_size
-            .min(embedded_context_line_size)
-            .min(scale_line_size)
-            .max(1)
-    }
-
     fn max_line_size_many<R: CubeRuntime>(tensors: &[&CubeTensor<R>], axis: usize) -> usize {
         tensors
             .iter()
@@ -1061,5 +656,25 @@ mod cube_impl {
         B: burn::tensor::backend::Backend,
     {
         Tensor::from_primitive(TensorPrimitive::Float(tensor))
+    }
+}
+
+#[cfg(test)]
+mod structural_tests {
+    #[test]
+    fn no_graph_live_stacked_output() {
+        let source = include_str!("backward.rs");
+        let forbidden = [
+            concat!("fused_mix6_", "stacked_autodiff"),
+            concat!("mix6_", "stacked_forward::<"),
+            concat!("Mix6", "StackedForwardOutputLaunch"),
+        ];
+
+        for pattern in forbidden {
+            assert!(
+                !source.contains(pattern),
+                "mix6 autodiff backward must not keep graph-live stacked outputs: {pattern}",
+            );
+        }
     }
 }

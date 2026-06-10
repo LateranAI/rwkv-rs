@@ -1,4 +1,8 @@
-use std::{env, fs, path::PathBuf};
+use std::{
+    env,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail};
 use half::{bf16, f16};
@@ -64,10 +68,10 @@ fn main() -> Result<()> {
 
 fn run_case(
     label: &str,
-    fixture: &PathBuf,
+    fixture: &Path,
     input_path: &str,
     expected_path: Option<&str>,
-    weights: &PathBuf,
+    weights: &Path,
     gamma_names: &[&str],
     beta_names: &[&str],
 ) -> Result<()> {
@@ -323,7 +327,7 @@ fn print_stats(name: &str, stats: Stats) {
     );
 }
 
-fn read_first_named_tensor(path: &PathBuf, names: &[&str]) -> Result<Vec<f64>> {
+fn read_first_named_tensor(path: &Path, names: &[&str]) -> Result<Vec<f64>> {
     let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
     let tensors = SafeTensors::deserialize(&bytes)
         .with_context(|| format!("failed to parse {}", path.display()))?;

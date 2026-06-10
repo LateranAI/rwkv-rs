@@ -136,3 +136,145 @@ pub fn key_prepare<B: KeyPrepareBackend>(
         head_size,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use burn::tensor::{Distribution, Tensor};
+
+    use crate::{
+        kernels::train::time_mixer::key_prepare::{
+            KeyPrepareBackend,
+            io::{KeyPrepareForwardInputs, KeyPrepareForwardOutput},
+            key_prepare_custom,
+            key_prepare_reference,
+        },
+        test_utils::{
+            backend::{TestAutodiffBackend, TestAutodiffDevice, TestBackend, TestDevice},
+            numeric::{NumericTolerance, assert_tensor_close},
+        },
+    };
+
+    const TOLERANCE: NumericTolerance = NumericTolerance::new(1.0e-4, 1.0e-4, 0.99999);
+
+    #[test]
+    fn forward() {
+        let device: TestDevice = Default::default();
+        let inputs = KeyPrepareForwardInputs {
+            key: Tensor::<TestBackend, 3>::random([2, 3, 16], Distribution::Default, &device),
+            key_removal: Tensor::random([16], Distribution::Default, &device),
+            learning_rate: Tensor::random([2, 3, 16], Distribution::Default, &device),
+            key_replacement: Tensor::random([16], Distribution::Default, &device),
+            head_size: 8,
+        };
+
+        let reference = key_prepare_reference(inputs.clone());
+        let custom = key_prepare_custom(inputs);
+
+        assert_key_prepare_output_close("forward", custom, reference);
+    }
+
+    #[test]
+    fn backward() {
+        let device: TestAutodiffDevice = Default::default();
+        let key =
+            Tensor::<TestAutodiffBackend, 3>::random([2, 3, 16], Distribution::Default, &device)
+                .require_grad();
+        let key_removal =
+            Tensor::<TestAutodiffBackend, 1>::random([16], Distribution::Default, &device)
+                .require_grad();
+        let learning_rate =
+            Tensor::<TestAutodiffBackend, 3>::random([2, 3, 16], Distribution::Default, &device)
+                .require_grad();
+        let key_replacement =
+            Tensor::<TestAutodiffBackend, 1>::random([16], Distribution::Default, &device)
+                .require_grad();
+
+        let reference = key_prepare_loss(key_prepare_reference(KeyPrepareForwardInputs {
+            key: key.clone(),
+            key_removal: key_removal.clone(),
+            learning_rate: learning_rate.clone(),
+            key_replacement: key_replacement.clone(),
+            head_size: 8,
+        }));
+        let mut gradients = reference.backward();
+        let key_grad_ref = key.grad_remove(&mut gradients).unwrap();
+        let key_removal_grad_ref = key_removal.grad_remove(&mut gradients).unwrap();
+        let learning_rate_grad_ref = learning_rate.grad_remove(&mut gradients).unwrap();
+        let key_replacement_grad_ref = key_replacement.grad_remove(&mut gradients).unwrap();
+
+        let key_custom = key.detach().require_grad();
+        let key_removal_custom = key_removal.detach().require_grad();
+        let learning_rate_custom = learning_rate.detach().require_grad();
+        let key_replacement_custom = key_replacement.detach().require_grad();
+        let custom = key_prepare_loss(key_prepare_custom(KeyPrepareForwardInputs {
+            key: key_custom.clone(),
+            key_removal: key_removal_custom.clone(),
+            learning_rate: learning_rate_custom.clone(),
+            key_replacement: key_replacement_custom.clone(),
+            head_size: 8,
+        }));
+        let mut gradients = custom.backward();
+        let key_grad_custom = key_custom.grad_remove(&mut gradients).unwrap();
+        let key_removal_grad_custom = key_removal_custom.grad_remove(&mut gradients).unwrap();
+        let learning_rate_grad_custom = learning_rate_custom.grad_remove(&mut gradients).unwrap();
+        let key_replacement_grad_custom =
+            key_replacement_custom.grad_remove(&mut gradients).unwrap();
+
+        assert_tensor_close(
+            "kernels/train/time_mixer/key_prepare/backward/key",
+            key_grad_custom,
+            key_grad_ref,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            "kernels/train/time_mixer/key_prepare/backward/key_removal",
+            key_removal_grad_custom,
+            key_removal_grad_ref,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            "kernels/train/time_mixer/key_prepare/backward/learning_rate",
+            learning_rate_grad_custom,
+            learning_rate_grad_ref,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            "kernels/train/time_mixer/key_prepare/backward/key_replacement",
+            key_replacement_grad_custom,
+            key_replacement_grad_ref,
+            TOLERANCE,
+        );
+    }
+
+    fn key_prepare_loss<B: KeyPrepareBackend>(output: KeyPrepareForwardOutput<B>) -> Tensor<B, 1> {
+        (output.replacement_key * 0.17
+            + output.removal_key_normalized * -0.29
+            + output.replacement * 0.43)
+            .sum()
+    }
+
+    fn assert_key_prepare_output_close<B: KeyPrepareBackend>(
+        label: &str,
+        custom: KeyPrepareForwardOutput<B>,
+        reference: KeyPrepareForwardOutput<B>,
+    ) {
+        assert_tensor_close(
+            &format!("kernels/train/time_mixer/key_prepare/{label}/replacement_key"),
+            custom.replacement_key,
+            reference.replacement_key,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            &format!("kernels/train/time_mixer/key_prepare/{label}/removal_key_normalized"),
+            custom.removal_key_normalized,
+            reference.removal_key_normalized,
+            TOLERANCE,
+        );
+        assert_tensor_close(
+            &format!("kernels/train/time_mixer/key_prepare/{label}/replacement"),
+            custom.replacement,
+            reference.replacement,
+            TOLERANCE,
+        );
+    }
+}

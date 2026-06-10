@@ -33,9 +33,9 @@ impl<R: CubeRuntime, F: FloatElement, I: IntElement, BT: BoolElement> MatmulAddR
         // Compute shape of output, while tracking number of batches.
         let mut num_batches = 1;
         let mut shape_out = vec![0; ndims];
-        for i in 0..ndims - 2 {
-            shape_out[i] = usize::max(inputs.lhs.meta.shape()[i], inputs.rhs.meta.shape()[i]);
-            num_batches *= shape_out[i];
+        for (i, output_dim) in shape_out.iter_mut().enumerate().take(ndims - 2) {
+            *output_dim = usize::max(inputs.lhs.meta.shape()[i], inputs.rhs.meta.shape()[i]);
+            num_batches *= *output_dim;
         }
         shape_out[ndims - 2] = num_rows;
         shape_out[ndims - 1] = num_cols;

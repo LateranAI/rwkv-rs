@@ -16,11 +16,6 @@ pub struct KeyPrepareForwardOutputs<F: Float> {
     pub replacement: LinearView<F, ReadWrite>,
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub struct KeyPrepareStackedForwardOutput<F: Float> {
-    pub output: LinearView<F, ReadWrite>,
-}
-
 #[cube(launch_unchecked, address_type = "dynamic")]
 pub fn key_prepare_forward_kernel<F: Float>(
     inputs: &KeyPrepareForwardInputs<F>,
@@ -141,62 +136,8 @@ pub fn key_prepare_forward_64_kernel<F: Float>(
     outputs.replacement[index1] = F::cast_from(normalized1 * learning_rate1);
 }
 
-#[cube(launch_unchecked, address_type = "dynamic")]
-pub fn key_prepare_stacked_forward_kernel<F: Float>(
-    inputs: &KeyPrepareForwardInputs<F>,
-    output: &mut KeyPrepareStackedForwardOutput<F>,
-    embedded_dim: usize,
-    head_size: usize,
-    head_mask: usize,
-    branch_stride: usize,
-) {
-    if ABSOLUTE_POS >= branch_stride {
-        terminate!();
-    }
-
-    let embedded_index = ABSOLUTE_POS % embedded_dim;
-    let head_lane = if head_mask > 0 {
-        embedded_index & head_mask
-    } else {
-        embedded_index % head_size
-    };
-    let head_input_start = ABSOLUTE_POS - head_lane;
-    let head_scale_start = embedded_index - head_lane;
-    let head_lane_cell = RuntimeCell::<usize>::new(0);
-    let mut sum_sq = f32::new(0.0);
-
-    while head_lane_cell.read() < head_size {
-        let lane = head_lane_cell.read();
-        let key_value = f32::cast_from(inputs.key[head_input_start + lane]);
-        let scale_value = f32::cast_from(inputs.key_removal[head_scale_start + lane]);
-        let removal_key = key_value * scale_value;
-
-        sum_sq += removal_key * removal_key;
-        head_lane_cell.store(lane + 1);
-    }
-
-    let denominator = sum_sq.sqrt();
-    let epsilon = f32::new(1.0e-12);
-    let inv_norm = if denominator > epsilon {
-        f32::new(1.0) / denominator
-    } else {
-        f32::new(1.0e12)
-    };
-    let key_value = f32::cast_from(inputs.key[ABSOLUTE_POS]);
-    let learning_rate = f32::cast_from(inputs.learning_rate[ABSOLUTE_POS]);
-    let key_removal = f32::cast_from(inputs.key_removal[embedded_index]);
-    let key_replacement = f32::cast_from(inputs.key_replacement[embedded_index]);
-    let normalized_removal_key = key_value * key_removal * inv_norm;
-    let replacement_scale = f32::new(1.0) + (learning_rate - f32::new(1.0)) * key_replacement;
-
-    output.output[ABSOLUTE_POS] = F::cast_from(key_value * replacement_scale);
-    output.output[branch_stride + ABSOLUTE_POS] = F::cast_from(-normalized_removal_key);
-    output.output[branch_stride * 2 + ABSOLUTE_POS] =
-        F::cast_from(normalized_removal_key * learning_rate);
-}
-
 #[derive(CubeType, CubeLaunch)]
-pub struct KeyPrepareBackwardInputs<F: Float> {
+pub struct KeyPrepareBranchBackwardInputs<F: Float> {
     pub output_grad: LinearView<F>,
     pub key: LinearView<F>,
     pub key_removal: LinearView<F>,
@@ -205,21 +146,22 @@ pub struct KeyPrepareBackwardInputs<F: Float> {
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub struct KeyPrepareBackwardOutputs<F: Float> {
+pub struct KeyPrepareBranchBackwardOutputs<F: Float> {
     pub key_grad: LinearView<F, ReadWrite>,
-    pub key_removal_grad: LinearView<Atomic<F>, ReadWrite>,
+    pub partial_key_removal_grad: LinearView<F, ReadWrite>,
     pub learning_rate_grad: LinearView<F, ReadWrite>,
-    pub key_replacement_grad: LinearView<Atomic<F>, ReadWrite>,
+    pub partial_key_replacement_grad: LinearView<F, ReadWrite>,
 }
 
 #[cube(launch_unchecked, address_type = "dynamic")]
-pub fn key_prepare_backward_partial_kernel<F: Float>(
-    inputs: &KeyPrepareBackwardInputs<F>,
-    outputs: &mut KeyPrepareBackwardOutputs<F>,
+pub fn key_prepare_branch_backward_kernel<F: Float>(
+    inputs: &KeyPrepareBranchBackwardInputs<F>,
+    outputs: &mut KeyPrepareBranchBackwardOutputs<F>,
     embedded_dim: usize,
     head_size: usize,
     head_mask: usize,
     num_elements: usize,
+    branch_index: usize,
 ) {
     if ABSOLUTE_POS >= num_elements {
         terminate!();
@@ -233,73 +175,97 @@ pub fn key_prepare_backward_partial_kernel<F: Float>(
     };
     let head_input_start = ABSOLUTE_POS - head_lane;
     let head_scale_start = embedded_index - head_lane;
-    let head_lane_cell = RuntimeCell::<usize>::new(0);
-    let mut sum_sq = f32::new(0.0);
+    let mut inv_norm = f32::new(0.0);
 
-    while head_lane_cell.read() < head_size {
-        let lane = head_lane_cell.read();
-        let key_value = f32::cast_from(inputs.key[head_input_start + lane]);
-        let scale_value = f32::cast_from(inputs.key_removal[head_scale_start + lane]);
-        let removal_key = key_value * scale_value;
+    if branch_index != 0 {
+        let head_lane_cell = RuntimeCell::<usize>::new(0);
+        let mut sum_sq = f32::new(0.0);
 
-        sum_sq += removal_key * removal_key;
-        head_lane_cell.store(lane + 1);
+        while head_lane_cell.read() < head_size {
+            let lane = head_lane_cell.read();
+            let key_value = f32::cast_from(inputs.key[head_input_start + lane]);
+            let scale_value = f32::cast_from(inputs.key_removal[head_scale_start + lane]);
+            let removal_key = key_value * scale_value;
+
+            sum_sq += removal_key * removal_key;
+            head_lane_cell.store(lane + 1);
+        }
+
+        let denominator = sum_sq.sqrt();
+        let epsilon = f32::new(1.0e-12);
+        inv_norm = if denominator > epsilon {
+            f32::new(1.0) / denominator
+        } else {
+            f32::new(1.0e12)
+        };
     }
 
-    let denominator = sum_sq.sqrt();
-    let epsilon = f32::new(1.0e-12);
-    let inv_norm = if denominator > epsilon {
-        f32::new(1.0) / denominator
-    } else {
-        f32::new(1.0e12)
-    };
     let head_lane_cell = RuntimeCell::<usize>::new(0);
     let mut dot = f32::new(0.0);
 
-    while head_lane_cell.read() < head_size {
-        let lane = head_lane_cell.read();
-        let input_index = head_input_start + lane;
-        let scale_index = head_scale_start + lane;
-        let key_value = f32::cast_from(inputs.key[input_index]);
-        let key_removal = f32::cast_from(inputs.key_removal[scale_index]);
-        let learning_rate = f32::cast_from(inputs.learning_rate[input_index]);
-        let normalized_removal_key = key_value * key_removal * inv_norm;
-        let replacement_grad = f32::cast_from(inputs.output_grad[num_elements * 2 + input_index]);
-        let removal_grad = f32::cast_from(inputs.output_grad[num_elements + input_index]);
-        let normalized_grad = replacement_grad * learning_rate - removal_grad;
+    if branch_index != 0 {
+        while head_lane_cell.read() < head_size {
+            let lane = head_lane_cell.read();
+            let input_index = head_input_start + lane;
+            let scale_index = head_scale_start + lane;
+            let key_value = f32::cast_from(inputs.key[input_index]);
+            let key_removal = f32::cast_from(inputs.key_removal[scale_index]);
+            let learning_rate = f32::cast_from(inputs.learning_rate[input_index]);
+            let normalized_removal_key = key_value * key_removal * inv_norm;
+            let output_grad = f32::cast_from(inputs.output_grad[input_index]);
+            let normalized_grad = if branch_index == 2 {
+                output_grad * learning_rate
+            } else {
+                -output_grad
+            };
 
-        dot += normalized_grad * normalized_removal_key;
-        head_lane_cell.store(lane + 1);
+            dot += normalized_grad * normalized_removal_key;
+            head_lane_cell.store(lane + 1);
+        }
     }
 
     let key_value = f32::cast_from(inputs.key[ABSOLUTE_POS]);
     let key_removal = f32::cast_from(inputs.key_removal[embedded_index]);
     let learning_rate = f32::cast_from(inputs.learning_rate[ABSOLUTE_POS]);
     let key_replacement = f32::cast_from(inputs.key_replacement[embedded_index]);
-    let replacement_key_grad = f32::cast_from(inputs.output_grad[ABSOLUTE_POS]);
-    let removal_grad = f32::cast_from(inputs.output_grad[num_elements + ABSOLUTE_POS]);
-    let replacement_grad = f32::cast_from(inputs.output_grad[num_elements * 2 + ABSOLUTE_POS]);
+    let output_grad = f32::cast_from(inputs.output_grad[ABSOLUTE_POS]);
+    let replacement_key_grad = if branch_index == 0 {
+        output_grad
+    } else {
+        f32::new(0.0)
+    };
     let normalized_removal_key = key_value * key_removal * inv_norm;
-    let normalized_grad = replacement_grad * learning_rate - removal_grad;
-    let normalized_input_grad = if inv_norm < f32::new(1.0e12) {
+    let normalized_grad = if branch_index == 2 {
+        output_grad * learning_rate
+    } else if branch_index == 1 {
+        -output_grad
+    } else {
+        f32::new(0.0)
+    };
+    let normalized_input_grad = if branch_index == 0 {
+        f32::new(0.0)
+    } else if inv_norm < f32::new(1.0e12) {
         (normalized_grad - normalized_removal_key * dot) * inv_norm
     } else {
         normalized_grad * inv_norm
     };
     let replacement_scale = f32::new(1.0) + (learning_rate - f32::new(1.0)) * key_replacement;
+    let learning_rate_replacement_grad = if branch_index == 2 {
+        output_grad * normalized_removal_key
+    } else {
+        f32::new(0.0)
+    };
 
     outputs.key_grad[ABSOLUTE_POS] = F::cast_from(
         replacement_key_grad * replacement_scale + normalized_input_grad * key_removal,
     );
-    outputs.key_removal_grad[embedded_index]
-        .fetch_add(F::cast_from(normalized_input_grad * key_value));
+    outputs.partial_key_removal_grad[ABSOLUTE_POS] =
+        F::cast_from(normalized_input_grad * key_value);
     outputs.learning_rate_grad[ABSOLUTE_POS] = F::cast_from(
-        replacement_key_grad * key_value * key_replacement
-            + replacement_grad * normalized_removal_key,
+        replacement_key_grad * key_value * key_replacement + learning_rate_replacement_grad,
     );
-    outputs.key_replacement_grad[embedded_index].fetch_add(F::cast_from(
-        replacement_key_grad * key_value * (learning_rate - f32::new(1.0)),
-    ));
+    outputs.partial_key_replacement_grad[ABSOLUTE_POS] =
+        F::cast_from(replacement_key_grad * key_value * (learning_rate - f32::new(1.0)));
 }
 
 #[derive(CubeType, CubeLaunch)]

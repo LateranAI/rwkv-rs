@@ -48,13 +48,13 @@ use crate::{data::batcher::AutoRegressiveBatcher, model::AutoRegressiveModelConf
 
 rwkv::custom_mode!();
 
-pub fn train<B: AutodiffBackend>(
+pub fn train<B>(
     devices: Vec<B::Device>,
     model_cfg_builder: FinalModelConfigBuilder,
     mut train_cfg_builder: FinalTrainConfigBuilder,
     exp_log_path: &Path,
 ) where
-    B: TrainBackend,
+    B: AutodiffBackend + TrainBackend,
     B::InnerBackend: TrainBackend,
 {
     let bin_path = PathBuf::from(train_cfg_builder.get_dataset_base_path().unwrap())

@@ -80,12 +80,10 @@ async fn create_run(config: WandbLoggerConfig) -> Run {
         run_info = run_info.name(run_name);
     }
 
-    let run = wandb
+    wandb
         .new_run(run_info.build().expect("wandb run info should be valid"))
         .await
-        .expect("wandb run creation should succeed");
-
-    run
+        .expect("wandb run creation should succeed")
 }
 
 /// Initialize a WandB logger following Burn's async logger pattern.
@@ -134,11 +132,7 @@ fn parse_cuda_metrics(formatted: &str) -> Vec<CudaMetricEntry> {
     let memory_marker = " - Memory ";
     let usage_marker = " Gb - Usage ";
 
-    loop {
-        let pos = match rest.find("GPU #") {
-            Some(pos) => pos,
-            None => break,
-        };
+    while let Some(pos) = rest.find("GPU #") {
         rest = &rest[pos + 5..];
 
         let memory_pos = match rest.find(memory_marker) {
@@ -221,10 +215,10 @@ impl Drop for WandbLogger {
         let _ = std::thread::spawn(move || {
             handle.block_on(async move {
                 let mut guard = run.lock().await;
-                if let Some(run) = guard.take() {
-                    if let Err(err) = run.finish().await {
-                        warn!("Failed to finish wandb run: {err}");
-                    }
+                if let Some(run) = guard.take()
+                    && let Err(err) = run.finish().await
+                {
+                    warn!("Failed to finish wandb run: {err}");
                 }
             });
         })
